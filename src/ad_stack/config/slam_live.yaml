@@ -1,0 +1,4 @@
+# Used by slam_node on live data or a rosbag.
+slam:
+  registration: icp_plane        # icp_point | icp_plane | ndt
+  loop_closure: scan_context     # none | distance | scan_context

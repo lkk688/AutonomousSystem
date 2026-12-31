@@ -1,0 +1,7 @@
+# No download needed: the MKZ rig drives around a simulated block and closes the loop.
+task: slam
+dataset: {name: sim_city, params: {rig: mkz_venus, azimuths: 450}}
+slam: {loop_closure: scan_context}
+sweep:
+  registration: [icp_point, icp_plane, ndt]
+  deskew: [true, false]

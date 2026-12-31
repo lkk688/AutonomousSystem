@@ -1,0 +1,34 @@
+from glob import glob
+
+from setuptools import find_packages, setup
+
+package_name = 'ad_stack'
+
+setup(
+    name=package_name,
+    version='0.1.0',
+    packages=find_packages(exclude=['test']),
+    data_files=[
+        ('share/ament_index/resource_index/packages', ['resource/' + package_name]),
+        ('share/' + package_name, ['package.xml']),
+        ('share/' + package_name + '/launch', glob('launch/*.launch.py')),
+        ('share/' + package_name + '/config', glob('config/*.yaml')),
+    ],
+    install_requires=['setuptools'],
+    zip_safe=True,
+    maintainer='Kaikai Liu',
+    maintainer_email='kaikai.liu@sjsu.edu',
+    description='Modular teaching stack for autonomous driving',
+    license='MIT',
+    entry_points={
+        'console_scripts': [
+            'evaluate = ad_stack.evaluate:main',
+            'evaluate_slam = ad_stack.evaluate_slam:main',
+            'fetch_kitti = ad_stack.fetch_kitti:main',
+            'closed_loop_node = ad_stack.ros.closed_loop_node:main',
+            'rig_node = ad_stack.ros.rig_node:main',
+            'slam_node = ad_stack.ros.slam_node:main',
+            'lidar_node = ad_stack.ros.lidar_node:main',
+        ],
+    },
+)
