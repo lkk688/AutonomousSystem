@@ -5,6 +5,8 @@ clustering:     cluster(points[N, 3]) -> list of index arrays
 association:    match(cost[T, D], gate) -> list of (track, detection)
 tracker:        update(boxes, dt) -> list of Box with id and velocity
 """
+from dataclasses import replace
+
 import numpy as np
 from scipy import ndimage
 from scipy.optimize import linear_sum_assignment
@@ -127,7 +129,8 @@ def fit_box(pts):
     length, width, yaw = lu[i], lw[i], ang[i]
     if width > length:
         length, width, yaw = width, length, yaw + np.pi / 2
-    return Box(x, y, yaw, max(length, 0.3), max(width, 0.3), max(float(np.ptp(pts[:, 2])), 0.3))
+    return Box(x, y, yaw, max(length, 0.3), max(width, 0.3), max(float(np.ptp(pts[:, 2])), 0.3),
+               z=float(pts[:, 2].max() + pts[:, 2].min()) / 2)
 
 
 def complete_car(b, length=4.5, width=1.8):
@@ -149,7 +152,8 @@ def complete_car(b, length=4.5, width=1.8):
     for axis, seen, full in ((along, size[0], length), (across, size[1], width)):
         if seen < full:
             centre = centre + axis * np.sign(ray @ axis) * (full - seen) / 2
-    return Box(centre[0], centre[1], yaw, max(size[0], length), max(size[1], width), b.height)
+    return replace(b, x=centre[0], y=centre[1], yaw=yaw, length=max(size[0], length),
+                   width=max(size[1], width))
 
 
 class LidarDetector:
@@ -248,5 +252,5 @@ class KalmanTracker:
                 b, (x, y, vx, vy) = t['box'], t['x']
                 if np.hypot(vx, vy) < self.min_speed:
                     vx = vy = 0.0
-                out.append(Box(x, y, b.yaw, b.length, b.width, b.height, vx, vy, t['id']))
+                out.append(replace(b, x=x, y=y, vx=vx, vy=vy, id=t['id']))
         return out

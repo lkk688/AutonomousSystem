@@ -1,0 +1,8 @@
+# Classical clustering against a learned detector, each with and without the camera.
+# Entries under "compare" are run one by one; "sweep" would run every combination.
+split: val
+compare:
+  - {detector3d: cluster}
+  - {detector3d: cluster, camera_detector: rfdetr, fusion: camera_label}
+  - {detector3d: pointpillars}
+  - {detector3d: pointpillars, camera_detector: rfdetr, fusion: score}

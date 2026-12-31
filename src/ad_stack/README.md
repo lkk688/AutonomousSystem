@@ -142,6 +142,96 @@ vehicle body and merges them. The drivers must publish `/<name>/points`, for exa
 `/vlp16_202/points`, with synchronised clocks and per-point times. The calibration dates from the
 vehicle's original use, so check it before relying on it.
 
+## AI perception
+
+`evaluate_detection` compares 3D object detectors on the KITTI validation set with the official
+KITTI metric. Classical clustering, learned networks and camera fusion appear in one table.
+
+### Setup
+
+The AI modules need PyTorch. [docker/Dockerfile.jazzy](../../docker/Dockerfile.jazzy) contains
+everything for x86_64; its header explains which PyTorch build fits which GPU.
+
+| What | Where |
+|---|---|
+| KITTI object data (`training/velodyne`, `image_2`, `calib`, `label_2`) | [KITTI website](https://www.cvlibs.net/datasets/kitti/eval_object.php?obj_benchmark=3d), point `KITTI_ROOT` to it |
+| `pointpillar_7728.pth` | the PointPillar model of the [OpenPCDet](https://github.com/open-mmlab/OpenPCDet) model zoo, point `MODEL_ROOT` to its folder |
+| `centerpoint_kitti.pth` | train it yourself, see below |
+| RF-DETR | downloaded on first use |
+
+### Commands
+
+```bash
+export KITTI_ROOT=~/kitti MODEL_ROOT=~/models
+ros2 run ad_stack evaluate_detection detection_kitti.yaml --frames 500 --jobs 2
+
+# Live: play a KITTI drive with LiDAR and camera, detect, fuse and track
+ros2 launch ad_stack detection.launch.py config:=detection_fusion_live.yaml \
+    kitti:=2011_09_26_drive_0009 reliable:=true
+
+# Train CenterPoint, on this machine or as a Slurm job
+python3 -m ad_stack.nn.train_centerpoint --out runs/centerpoint
+sbatch scripts/train_centerpoint.sbatch
+
+# Export to ONNX, to run without PyTorch
+python3 -m ad_stack.nn.pointpillars pointpillar_7728.pth pointpillars.onnx
+```
+
+| Option | Choices |
+|---|---|
+| `detector3d` | `cluster`, `pointpillars`, `centerpoint` |
+| `camera_detector` | `none`, `rfdetr` (`size: nano`, `small`, `medium` or `large`) |
+| `fusion` | `none`, `camera_label` (the camera names LiDAR clusters), `score` (both vote) |
+
+### Results
+
+3D AP40 at moderate difficulty on all 3769 validation frames (required overlap: car 0.7, others 0.5):
+
+| Detector | Car | Pedestrian | Cyclist |
+|---|---|---|---|
+| `cluster` | 0.5 | 0.1 | 0.0 |
+| `cluster` + camera (`camera_label`) | 1.0 | 0.1 | 0.0 |
+| `pointpillars` | 78.5 | 51.5 | 63.5 |
+| `pointpillars` + camera (`score`) | 78.6 | 53.7 | 61.7 |
+| `centerpoint`, trained here | 72.5 | 40.3 | 56.6 |
+
+As a check of the metric, the PointPillars checkpoint scores 77.34 (AP11, car) here; OpenPCDet
+publishes 77.28.
+
+**Sparser LiDARs.** Keeping only some of the 64 lasers imitates a cheaper sensor
+(car / pedestrian / cyclist):
+
+| Beams | `pointpillars` | `centerpoint` | `centerpoint`, trained with `--beams 64 32 16` |
+|---|---|---|---|
+| 64 | 78.5 / 51.5 / 63.5 | 72.5 / 40.3 / 56.6 | 70.6 / 42.4 / 50.9 |
+| 32 | 70.7 / 41.7 / 48.5 | 64.4 / 27.8 / 38.6 | 66.0 / 43.3 / 48.1 |
+| 16 | 56.1 / 18.7 / 21.0 | 47.5 / 12.0 / 8.0 | **57.9 / 39.6 / 36.3** |
+
+Each model was trained once, so differences of a point or two may be chance.
+
+**Speed**, median per frame in one process:
+
+| | RTX 5080 | TITAN V |
+|---|---|---|
+| `pointpillars` | 12 ms | 26 ms |
+| RF-DETR small / large | 7 / 10 ms | 16 / 24 ms |
+
+### Using your own LiDAR
+
+The networks were trained on a 64-beam Velodyne 1.73 m above the ground, looking forward.
+Set `sensor_height` and `intensity_scale` (0.0039 for intensities 0..255) in
+`detection.launch.py`. With 16 or 32 beams, use a CenterPoint trained with `--beams 64 32 16` (or
+`BEAMS="64 32 16"` for the Slurm script). Thinned KITTI scans are only an imitation: a VLP-16 also
+has a different vertical field of view, so measure on your own data before trusting it.
+
+### Exercises
+
+1. `cluster` finds many objects, so why is its AP near zero? Compare BEV and 3D AP, then lower the
+   required overlap in `kitti_eval.py`.
+2. `score` fusion helps pedestrians but hurts cyclists. COCO has no cyclist class; look at
+   `merge_riders` in `modules/camera.py` and at the images where it fails.
+3. Keep only every fourth LiDAR ring to imitate a 16-beam sensor. How much AP is left?
+
 ## Adding your own algorithm
 
 ```python

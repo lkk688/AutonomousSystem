@@ -1,0 +1,6 @@
+# LiDAR and camera. Needs the topics image and camera_info, and TF between the two sensors.
+detection:
+  detector3d: {name: pointpillars, params: {weights: pointpillar_7728.pth}}
+  camera_detector: {name: rfdetr, params: {size: small}}
+  fusion: score
+tracker: {name: kalman, params: {gate: 2.5}}

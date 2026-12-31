@@ -1,0 +1,27 @@
+# ROS 2 Jazzy with the AI dependencies of ad_stack. Build from the repository root:
+#   docker build -t myros2:jazzy -f docker/Dockerfile.jazzy docker
+#
+# Pick the PyTorch build that supports your GPU:
+#   RTX 5080 and other current cards:  --build-arg TORCH_INDEX=cu130   (default)
+#   TITAN V, GTX 10 series:            --build-arg TORCH_INDEX=cu126 --build-arg TORCH_VERSION=2.10.0
+#   no NVIDIA GPU:                     --build-arg TORCH_INDEX=cpu
+# Jetson needs NVIDIA's own PyTorch wheels, so this file is for x86_64 only.
+FROM ros:jazzy
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        python3-pip python3-venv python3-scipy python3-opencv python3-pytest python3-yaml \
+        ros-jazzy-cv-bridge ros-jazzy-message-filters ros-jazzy-nav-msgs ros-jazzy-rviz2 \
+        ros-jazzy-sensor-msgs-py ros-jazzy-tf2-ros ros-jazzy-velodyne ros-jazzy-vision-msgs \
+        ros-jazzy-visualization-msgs \
+    && rm -rf /var/lib/apt/lists/*
+
+ARG TORCH_INDEX=cu130
+ARG TORCH_VERSION=
+# numpy<2 matches the NumPy that the ROS binary packages were built with.
+RUN pip install --no-cache-dir --break-system-packages --ignore-installed "numpy<2" \
+        "torch${TORCH_VERSION:+==$TORCH_VERSION}" torchvision \
+        --index-url https://download.pytorch.org/whl/${TORCH_INDEX} \
+        --extra-index-url https://pypi.org/simple
+RUN pip install --no-cache-dir --break-system-packages "numpy<2" onnx onnxruntime rfdetr
+
+WORKDIR /ws

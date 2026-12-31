@@ -42,6 +42,9 @@ class Box:
     vx: float = 0.0
     vy: float = 0.0
     id: int = -1
+    z: float = 0.0            # height of the centre
+    label: str = 'unknown'
+    score: float = 1.0
 
     def corners(self):
         a, b = self.length / 2, self.width / 2

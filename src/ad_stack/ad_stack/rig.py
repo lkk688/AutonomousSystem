@@ -35,16 +35,17 @@ class Lidar:
         return MAX_RANGE[self.model]
 
 
-def _config_path():
-    local = os.path.join(os.path.dirname(__file__), '..', 'config', 'rigs.yaml')
+def config_path(name):
+    """Find a file from config/, in the source tree or in the installed package."""
+    local = os.path.join(os.path.dirname(__file__), '..', 'config', name)
     if os.path.exists(local):
         return local
     from ament_index_python.packages import get_package_share_directory
-    return os.path.join(get_package_share_directory('ad_stack'), 'config', 'rigs.yaml')
+    return os.path.join(get_package_share_directory('ad_stack'), 'config', name)
 
 
 def load_rig(name):
-    with open(_config_path()) as f:
+    with open(config_path('rigs.yaml')) as f:
         rigs = yaml.safe_load(f)
     if name not in rigs:
         raise ValueError(f'Unknown rig "{name}". Available: {sorted(rigs)}')

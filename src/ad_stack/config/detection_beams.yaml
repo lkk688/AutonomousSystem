@@ -1,0 +1,6 @@
+# How much accuracy is lost when a 64-beam network sees a sparser LiDAR?
+split: val
+beams: [64, 32, 16]
+compare:
+  - {detector3d: pointpillars}
+  - {detector3d: pointpillars, camera_detector: rfdetr, fusion: score}

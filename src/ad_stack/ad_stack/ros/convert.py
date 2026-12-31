@@ -1,12 +1,16 @@
 """Conversions between the ROS-free core types and ROS messages."""
 import numpy as np
-from geometry_msgs.msg import Point, PoseStamped, Quaternion
+from geometry_msgs.msg import Point, Pose, PoseStamped, Quaternion
 from nav_msgs.msg import Path as PathMsg
 from scipy.spatial.transform import Rotation
 from sensor_msgs.msg import PointField
 from sensor_msgs_py import point_cloud2
 from vision_msgs.msg import Detection3D, Detection3DArray, ObjectHypothesisWithPose
 from visualization_msgs.msg import Marker, MarkerArray
+
+from .. import se3
+
+COLORS = {'Car': (0.1, 0.8, 0.3), 'Pedestrian': (0.95, 0.3, 0.2), 'Cyclist': (0.2, 0.5, 1.0)}
 
 
 def quaternion(yaw):
@@ -52,6 +56,18 @@ def fill_pose(pose, T):
     return pose
 
 
+def fill_transform(transform, T):
+    pose = fill_pose(Pose(), T)
+    p = pose.position
+    transform.translation.x, transform.translation.y, transform.translation.z = p.x, p.y, p.z
+    transform.rotation = pose.orientation
+
+
+def transform_matrix(transform):
+    q, t = transform.rotation, transform.translation
+    return se3.make(Rotation.from_quat([q.x, q.y, q.z, q.w]).as_matrix(), [t.x, t.y, t.z])
+
+
 def path_msg(path, header):
     msg = PathMsg(header=header)
     for (x, y), yaw in zip(path.xy, path.yaw):
@@ -62,29 +78,29 @@ def path_msg(path, header):
     return msg
 
 
-def detections_msg(boxes, header, z=0.0):
+def detections_msg(boxes, header, z=None):
     msg = Detection3DArray(header=header)
     for b in boxes:
         d = Detection3D(header=header, id=str(b.id))
-        d.bbox.center.position = Point(x=float(b.x), y=float(b.y), z=float(z))
+        d.bbox.center.position = Point(x=float(b.x), y=float(b.y), z=float(b.z if z is None else z))
         d.bbox.center.orientation = quaternion(b.yaw)
         d.bbox.size.x, d.bbox.size.y, d.bbox.size.z = map(float, (b.length, b.width, b.height))
-        # Geometry-only detection: no class is known. A learned detector fills this in.
         hyp = ObjectHypothesisWithPose()
-        hyp.hypothesis.class_id, hyp.hypothesis.score = 'unknown', 1.0
+        hyp.hypothesis.class_id, hyp.hypothesis.score = b.label, float(b.score)
         hyp.pose.pose = d.bbox.center
         d.results.append(hyp)
         msg.detections.append(d)
     return msg
 
 
-def marker_msg(boxes, header, z=0.0, color=(0.1, 0.8, 0.3)):
+def marker_msg(boxes, header, z=None, color=None):
     msg = MarkerArray(markers=[Marker(header=header, action=Marker.DELETEALL)])
     for i, b in enumerate(boxes):
         m = Marker(header=header, ns='objects', id=i, type=Marker.CUBE, action=Marker.ADD)
-        m.pose.position = Point(x=float(b.x), y=float(b.y), z=float(z))
+        m.pose.position = Point(x=float(b.x), y=float(b.y), z=float(b.z if z is None else z))
         m.pose.orientation = quaternion(b.yaw)
         m.scale.x, m.scale.y, m.scale.z = map(float, (b.length, b.width, b.height))
-        m.color.r, m.color.g, m.color.b, m.color.a = (*color, 0.6)
+        m.color.r, m.color.g, m.color.b, m.color.a = (
+            *(color or COLORS.get(b.label, (0.7, 0.7, 0.7))), 0.6)
         msg.markers.append(m)
     return msg
