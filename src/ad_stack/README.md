@@ -295,6 +295,87 @@ Things to know:
   vary a lot between clips, so look at the distribution, not at single clips.
 - **Licences.** The Alpamayo weights and nuScenes are for non-commercial use.
 
+### Newer models
+
+| Model | Config | Input | Output | Needs |
+|---|---|---|---|---|
+| `fshnet` (2025) | `surround_nuscenes.yaml` | LiDAR | 3D boxes | PyTorch, spconv |
+| `sparse4dv3` (2023) | `surround_sparse.yaml` | 6 cameras over time | 3D boxes with track ids | PyTorch |
+| `sparsedrive` (2024) | `surround_sparse.yaml` | 6 cameras over time | boxes, road lines, predicted motion, planned path | PyTorch |
+| `diffusiondrive` (2025) | `surround_sparse.yaml` | 6 cameras over time | the same, planned by a diffusion model | PyTorch, diffusers |
+| `flashocc` (2023) | `surround_nuscenes.yaml` | 6 cameras over time | semantic occupancy grid | DeepDataMiningLearning |
+| `swint`, `resnet50`, `resnet50int8` | `surround_cuda.yaml` | LiDAR + 6 cameras | 3D boxes | NVIDIA's CUDA-BEVFusion, TensorRT |
+
+The original code of the first four needs MMCV 1.x or compiled extensions that do not build for
+current GPUs. `ad_stack/nn/mmcv1.py` and `sparse_ops.py` replace those parts by plain PyTorch, so the
+unchanged repositories also run on an RTX 50 or a Jetson.
+
+Full nuScenes validation split (6019 frames):
+
+| Model | NDS | mAP | Published NDS / mAP |
+|---|---|---|---|
+| `fshnet` | **0.718** | 0.686 | 0.718 / 0.686 |
+| `sparse4dv3` | 0.559 | 0.459 | 0.564 / 0.465 |
+| `sparsedrive` | 0.518 | 0.409 | 0.526 / 0.415 |
+| `diffusiondrive` | 0.518 | 0.405 | - |
+
+| Model | Planning error, mean of 1, 2, 3 s | Collisions | Published |
+|---|---|---|---|
+| `sparsedrive` | 0.617 m | 0.107 % | 0.61 m, 0.097 % |
+| `diffusiondrive` | 0.577 m | 0.124 % | 0.57 m, 0.08 % |
+
+| Model | mIoU | Geometric IoU | Car | Pedestrian | Road | Published mIoU |
+|---|---|---|---|---|---|---|
+| `flashocc` | 0.381 | 0.706 | 0.510 | 0.236 | 0.813 | 0.378 |
+
+`fshnet` with the LiDAR alone matches BEVFusion with LiDAR and cameras. The three sparse camera models
+score 0.005 to 0.008 NDS below their authors' numbers. Half precision and the image scaling were
+ruled out as the cause; it is still unknown.
+
+On ten scenes (399 frames), to compare speed. These scores are not comparable with the full split:
+
+| Model | NDS | mAP | RTX 5080 | Jetson Thor |
+|---|---|---|---|---|
+| `bevfusion_lidar` | 0.613 | 0.488 | 22 ms | - |
+| `bevfusion_fusion` | 0.623 | 0.517 | 55 to 83 ms | - |
+| CUDA `resnet50int8` | 0.629 | 0.523 | - | **35 ms** |
+| CUDA `resnet50` | 0.631 | 0.524 | - | 42 ms |
+| CUDA `swint` | 0.632 | 0.528 | - | 48 ms |
+| `fshnet` | **0.640** | **0.548** | 87 ms | - |
+| `sparse4dv3` | 0.502 | 0.355 | 26 ms | 101 ms |
+| `sparsedrive` | 0.474 | 0.316 | 64 ms | 295 ms |
+| `diffusiondrive` | 0.474 | 0.312 | 70 ms | - |
+
+Times of the sparse models are without decoding JPEG files. The Thor ran in its 120 W mode without
+`jetson_clocks`.
+
+**Mind the frame rate of models with memory.** Sparse4D and its relatives were trained on frames
+0.5 s apart. Feeding every frame of a 10 Hz sensor into the memory ruins them. With
+`memory_interval: 0.5` (the default), each frame continues from the memory of half a second
+earlier, and the scores return. Two scenes, 78 key frames:
+
+| `sparsedrive` | mAP | Velocity error | Planning error (mean of 1, 2, 3 s) |
+|---|---|---|---|
+| 2 Hz, as trained | 0.345 | 0.36 m/s | 0.54 m |
+| 10 Hz, `memory_interval: 0` | 0.135 | 4.92 m/s | 5.44 m |
+| 10 Hz, `memory_interval: 0.5` | 0.342 | 0.36 m/s | 0.54 m |
+
+The planning metric follows SparseDrive. It is *open loop*: the recorded drive goes on whatever the
+model plans, and the command (left, right, straight) is read from the real path. A low error does
+not show that a model can drive.
+
+### NVIDIA CUDA-BEVFusion on a Jetson Thor
+
+[Lidar_AI_Solution](https://github.com/NVIDIA-AI-IOT/Lidar_AI_Solution) replaces PyTorch by CUDA
+kernels and TensorRT. Inside the container of `docker/Dockerfile.thor`:
+
+```bash
+bash scripts/setup_cuda_bevfusion.sh ~/lidar_ai resnet50int8       # about 10 minutes
+export AD_CUDA_BEVFUSION=~/lidar_ai/CUDA-BEVFusion
+python3 -m ad_stack.evaluate_surround config/surround_cuda.yaml --only resnet50int8
+ros2 launch ad_stack surround.launch.py nuscenes:=0 model:=cuda_bevfusion compressed:=false
+```
+
 ### BEVFusion on an RTX 5080
 
 ```bash
@@ -348,7 +429,42 @@ Replay of a nuScenes scene with a 20 Hz LiDAR:
 | TITAN V | `bevfusion_fusion` | 7 Hz | 183 / 202 ms |
 | TITAN V | `bevfusion_lidar` | 14 to 15 Hz | 99 / 120 ms |
 
-The published boxes score the same as the offline evaluation: mAP 0.644 for both, on 35 key frames.
+| RTX 5080 | `sparse4dv3` | 20 Hz | 43 / 45 ms |
+| RTX 5080 | `sparsedrive` | 13 Hz | 114 / 136 ms |
+| RTX 5080 | `fshnet` | 8 Hz | 170 / 192 ms |
+| Jetson Thor | `cuda_bevfusion` | 12 Hz | 146 / 175 ms |
+| Jetson Thor | `sparse4dv3`, `image_backend:=isaac` | 7 Hz | 184 / 206 ms |
+| Jetson Thor | `sparsedrive`, `image_backend:=isaac` | 3 Hz | 411 / 465 ms |
+
+The end-to-end models also publish `/plan` (nav_msgs/Path in `base_link`) and `/scene_markers` (road
+lines and predicted motion). Choose the command with `command:=left`, `right` or `straight`. The
+plan is only published; nothing here controls a vehicle.
+
+The boxes that `bevfusion_fusion` publishes score the same as the offline evaluation: mAP 0.644 for both, on 35 key frames.
+
+#### Image backends: standard ROS 2 or Isaac ROS
+
+`image_backend:=ros` (default) uses ordinary messages. `image_backend:=isaac` scales raw images on
+the GPU with NVIDIA Isaac ROS and hands them to the model without a copy through main memory. The
+model must run inside the node for that, so its config must not have a `python` entry.
+
+```bash
+docker build -t myros2:thor -f docker/Dockerfile.thor docker       # Jetson Thor, JetPack 7.1
+docker run --rm -it --network host --ipc host --cap-add SYS_PTRACE -v $PWD:/ws myros2:thor
+# in the container: colcon build and source install/setup.bash as above, then
+ros2 launch ad_stack surround.launch.py nuscenes:=0 model:=sparse4dv3 compressed:=false image_backend:=isaac
+```
+
+Only the image path, without a network: six cameras with 1600 x 900 pixels at 12 Hz on a Thor.
+
+| Images | CPU of the node and the Isaac nodes | Until the images are ready, after the cloud |
+|---|---|---|
+| JPEG, `ros` | **38 %** of a core | 31 ms |
+| raw, `ros` | 58 % | 31 ms |
+| raw, `isaac` | 69 % | **19 ms** |
+
+Isaac ROS saves about 12 ms per frame here, but no CPU time. It has no JPEG decoder, so it needs raw
+images. Use it for low delay with cameras that deliver raw images, and JPEG to save bandwidth.
 
 What made it fast and steady, worth discussing in class:
 

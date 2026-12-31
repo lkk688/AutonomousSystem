@@ -11,6 +11,7 @@ JSON header followed by the raw array data. Nothing is pickled. The other enviro
 import fcntl
 import json
 import os
+import re
 import signal
 import struct
 import subprocess
@@ -23,13 +24,15 @@ from .registry import build, load_plugins
 
 
 def expand(value):
-    """Replace ${NAME} in all strings of a config; a missing variable is an error."""
+    """Replace ${NAME} in all strings of a config; a missing variable is an error.
+    ${NAME:-text} gives the text instead, which may be empty."""
     if isinstance(value, dict):
         return {k: expand(v) for k, v in value.items()}
     if isinstance(value, list):
         return [expand(v) for v in value]
     if isinstance(value, str):
-        out = os.path.expanduser(os.path.expandvars(value))
+        out = re.sub(r'\$\{(\w+):-([^}]*)\}', lambda m: os.environ.get(m[1]) or m[2], value)
+        out = os.path.expanduser(os.path.expandvars(out))
         if '${' in out:
             raise ValueError(f'Environment variable in "{value}" is not set')
         return out

@@ -119,3 +119,15 @@ def test_scaling_on_the_gpu_matches_pillow():
     ref = np.asarray(Image.fromarray(img).resize((768, 432)).crop((32, 176, 736, 432)))
     assert np.abs(out[0].permute(1, 2, 0).numpy() - ref).max() <= 1
     assert np.allclose(T[:2, 3], [-32, -176])
+
+
+def test_gpu_images_and_unmerged_clouds():
+    b = FrameBuilder(np.eye(4), ['A'], merge=False)
+    b.set_camera('A', np.eye(3), np.eye(4))
+    for t in (0.0, 0.1, 0.2):
+        b.add_pose(t, np.eye(4))
+        b.add_cloud(t, np.full((3, 4), 5.0))
+    image = object()                                       # stands for a tensor on the GPU
+    b.add_image('A', 0.2, image)
+    frame = b.frame()
+    assert frame['gpu_images'] == [image] and frame['sweep_sizes'].tolist() == [3]

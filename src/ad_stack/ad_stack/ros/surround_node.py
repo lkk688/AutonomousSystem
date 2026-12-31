@@ -11,12 +11,12 @@ from collections import deque
 
 import numpy as np
 import rclpy
-from nav_msgs.msg import Odometry
+from nav_msgs.msg import Odometry, Path
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
-from sensor_msgs.msg import CameraInfo, CompressedImage, Image, PointCloud2
+from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py import point_cloud2
 from tf2_msgs.msg import TFMessage
 from tf2_ros import Buffer, TransformException
@@ -25,13 +25,14 @@ from visualization_msgs.msg import MarkerArray
 
 from .. import modules, se3  # noqa: F401  (modules registers the built-in algorithms)
 from ..evaluate import load_config_file
-from ..external import build_model
+from ..external import build_model, expand
 from ..geometry import Box, wrap
 from ..modules.surround import CAMERAS, CLASSES
 from ..registry import build, load_plugins
 from ..surround_input import FrameBuilder
-from .convert import detections_msg, marker_msg, pose_matrix, stamp_seconds, transform_matrix
-from .detection_node import image_array
+from .convert import (detections_msg, line_markers, marker_msg, plan_msg, pose_matrix,
+                      stamp_seconds, transform_matrix)
+from .image_sources import image_source
 
 
 def move(boxes, T):
@@ -52,25 +53,38 @@ class SurroundNode(Node):
         self.cfg = load_config_file(name)
         load_plugins(self.cfg.get('plugins'))
         choice = self.declare_parameter('model', '').value or self.cfg['use']
-        self.spec = self.cfg['models'][choice]
-        use = self.spec.pop('cameras', True)
+        self.spec = expand(self.cfg['models'][choice])
+        use, lidar = self.spec.pop('cameras', True), self.spec.pop('lidar', True)
         self.base = self.declare_parameter('base_frame', 'base_link').value
         self.scale = self.declare_parameter('intensity_scale', 1.0).value
         self.min_score = self.declare_parameter('min_score', 0.3).value
         compressed = self.declare_parameter('compressed', True).value
+        backend = self.declare_parameter('image_backend', 'ros').value
+        if backend != 'ros' and use and self.spec.get('python'):
+            raise ValueError(f'image_backend "{backend}" shares GPU memory with the model, so the '
+                             f'model must run in this process: remove `python` from its config')
+        self.command = self.declare_parameter('command', 'straight').value
         reliable = self.declare_parameter('reliable', True).value
         tracker = self.declare_parameter('tracker', True).value and self.cfg.get('tracker')
         self.tracker = build('tracker', tracker) if tracker else None
 
+        # A model in this process is loaded here: libraries such as PyTorch must not be imported by
+        # two threads at once. One in a child process is loaded by the worker thread.
+        self.model = None if self.spec.get('python') else build_model(
+            self.spec, self.cfg.get('plugins'))
         self.det_pub = self.create_publisher(Detection3DArray, 'objects', 10)
         self.marker_pub = self.create_publisher(MarkerArray, 'objects_markers', 10)
+        # Only for models that also find road lines, predict motion or plan a path.
+        self.line_pub = self.create_publisher(MarkerArray, 'scene_markers', 10)
+        self.plan_pub = self.create_publisher(Path, 'plan', 10)
         self.tf = Buffer()
         # Only the mounting poses are needed, so the busy /tf topic is not subscribed.
         self.create_subscription(TFMessage, '/tf_static', self.on_static_tf, QoSProfile(
             depth=100, durability=DurabilityPolicy.TRANSIENT_LOCAL))
-        self.last_track, self.info_subs, self.stamps = None, {}, deque(maxlen=20)
+        self.last_track, self.stamps = None, deque(maxlen=20)
         age = self.declare_parameter('max_image_age', 0.25).value
-        self.builder = FrameBuilder(np.eye(4), CAMERAS if use else (), slop=age)
+        self.builder = FrameBuilder(np.eye(4), CAMERAS if use else (), slop=age,
+                                    merge=lidar)
         self.lidar_frame, self.ready = None, threading.Condition()
         self.received, self.done, self.waiting = 0, 0.0, None
         self.log = deque(maxlen=200)
@@ -83,14 +97,9 @@ class SurroundNode(Node):
         # waiting until DDS sends it again holds back all later ones for up to a second.
         self.create_subscription(Odometry, 'odom', self.on_odom, QoSProfile(
             depth=100, reliability=ReliabilityPolicy.BEST_EFFORT))
-        for c in self.builder.cameras:
-            topic = c.lower()
-            self.info_subs[c] = self.create_subscription(
-                CameraInfo, f'{topic}/camera_info', lambda m, c=c: self.on_info(c, m), qos(2))
-            self.create_subscription(
-                CompressedImage if compressed else Image,
-                f'{topic}/compressed' if compressed else f'{topic}/image',
-                lambda m, c=c: self.on_image(c, m), qos(5))
+        self.images = image_source(backend)
+        self.images.start(self, self.builder.cameras, {'compressed': compressed, 'qos': qos(5)},
+                          self.on_info, self.on_image)
         self.create_timer(5.0, self.report)
         self.worker = threading.Thread(target=self.work, daemon=True)
         self.worker.start()
@@ -120,12 +129,11 @@ class SurroundNode(Node):
                 with self.ready:
                     self.builder.set_camera(name, np.array(msg.k), pose)
                 # The calibration does not change. Fewer messages leave time for the others.
-                self.destroy_subscription(self.info_subs.pop(name))
+                self.destroy_subscription(self.images.infos.pop(name))
 
-    def on_image(self, name, msg):
-        image = bytes(msg.data) if isinstance(msg, CompressedImage) else image_array(msg)
+    def on_image(self, name, time, image):
         with self.ready:
-            self.builder.add_image(name, stamp_seconds(msg.header.stamp), image)
+            self.builder.add_image(name, time, image)
             self.ready.notify()
 
     def on_cloud(self, msg):
@@ -146,7 +154,7 @@ class SurroundNode(Node):
     # ------------------------------------------------------------ worker thread
     def work(self):
         try:
-            self.model = build_model(self.spec, self.cfg.get('plugins'))
+            self.model = self.model or build_model(self.spec, self.cfg.get('plugins'))
             self.get_logger().info('Model loaded')
             while rclpy.ok():
                 self.step()
@@ -170,6 +178,7 @@ class SurroundNode(Node):
             stamp = next(s for t, s in self.stamps if t == self.done)
             # Callbacks wait meanwhile (some ms); their queues hold the messages.
             frame = self.builder.frame(clouds)
+            frame['command'] = self.command
         t1 = time.perf_counter()
         out = self.model.run(frame)
         t2 = time.perf_counter()
@@ -186,6 +195,13 @@ class SurroundNode(Node):
         header.stamp, header.frame_id = stamp, self.lidar_frame
         self.det_pub.publish(detections_msg(boxes, header))
         self.marker_pub.publish(marker_msg(boxes, header))
+        if 'trajectory' in out:                            # starts at the LiDAR: move to the base
+            header_ego = PointCloud2().header
+            header_ego.stamp, header_ego.frame_id = stamp, self.base
+            self.plan_pub.publish(plan_msg(out['trajectory'] + frame['lidar_to_ego'][:2, 3],
+                                           header_ego))
+        if 'map_lines' in out or 'futures' in out:
+            self.line_pub.publish(line_markers(out, keep, self.min_score, header))
         age = self.get_clock().now().nanoseconds * 1e-9 - frame['time']
         self.waiting = None
         self.log.append((time.monotonic(), (t1 - t0) * 1e3, (t2 - t1) * 1e3, age * 1e3, len(boxes),
@@ -221,7 +237,7 @@ def main():
         try:
             if node is not None:
                 node.worker.join(5)
-                if hasattr(node, 'model') and hasattr(node.model, 'close'):
+                if hasattr(node.model, 'close'):
                     node.model.close()
         except KeyboardInterrupt:                          # launch may interrupt twice
             pass

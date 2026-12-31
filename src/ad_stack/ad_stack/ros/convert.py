@@ -111,3 +111,39 @@ def marker_msg(boxes, header, z=None, color=None):
             *(color or COLORS.get(b.label, (0.7, 0.7, 0.7))), 0.6)
         msg.markers.append(m)
     return msg
+
+
+def plan_msg(points, header):
+    """[N, 2] positions -> nav_msgs/Path that starts at the origin of the frame."""
+    msg = PathMsg(header=header)
+    p = np.r_[np.zeros((1, 2)), points]
+    ahead = np.diff(p, axis=0, append=p[-1:])
+    ahead[-1] = ahead[-2]
+    for (x, y), yaw in zip(p, np.arctan2(ahead[:, 1], ahead[:, 0])):
+        pose = PoseStamped(header=header)
+        pose.pose.position.x, pose.pose.position.y = float(x), float(y)
+        pose.pose.orientation.z, pose.pose.orientation.w = np.sin(yaw / 2), np.cos(yaw / 2)
+        msg.poses.append(pose)
+    return msg
+
+
+def line_markers(result, keep, min_score, header, ground=-1.8):
+    """Road lines and predicted paths of the kept objects, in the LiDAR frame."""
+    out = MarkerArray(markers=[Marker(header=header, action=Marker.DELETEALL)])
+
+    def add(kind, points, z, color, width):
+        m = Marker(header=header, ns=kind, id=len(out.markers), type=Marker.LINE_STRIP)
+        m.pose.orientation.w, m.scale.x = 1.0, width
+        m.color.r, m.color.g, m.color.b, m.color.a = (*color, 1.0)
+        m.points = [Point(x=float(x), y=float(y), z=float(z)) for x, y in points]
+        out.markers.append(m)
+    colors = ((0.3, 0.6, 1.0), (1.0, 0.8, 0.2), (0.9, 0.3, 0.3))   # crossing, divider, boundary
+    if 'map_lines' in result:
+        for line, k, s in zip(result['map_lines'], result['map_labels'], result['map_scores']):
+            if s >= min_score:
+                add('road', line, ground, colors[int(k)], 0.15)
+    if 'futures' in result:
+        for path, box in zip(result['futures'][keep], result['boxes'][keep]):
+            if np.linalg.norm(path[-1] - path[0]) > 1.0:   # standing objects need no line
+                add('future', path, box[2], (0.3, 1.0, 0.5), 0.1)
+    return out

@@ -52,6 +52,20 @@ def bev_pool(geometry, features, low, size, grid):
     return out[:-1].view(B, Z, X, Y, C).permute(0, 1, 4, 2, 3).reshape(B, Z * C, X, Y)
 
 
+def corners_in_box(boxes, others):
+    """For each pair of [N, 7] boxes (x, y, z, length, width, height, yaw): is a corner of the
+    second one inside the first one, seen from above?"""
+    c, s = boxes[:, 6].cos(), boxes[:, 6].sin()
+    d = others[:, :2] - boxes[:, :2]
+    x, y = d[:, 0] * c + d[:, 1] * s, d[:, 1] * c - d[:, 0] * s
+    turn = others[:, 6] - boxes[:, 6]
+    a = turn.new_tensor([0.5, 0.5, -0.5, -0.5]) * others[:, 3:4]
+    b = turn.new_tensor([0.5, -0.5, -0.5, 0.5]) * others[:, 4:5]
+    c, s = turn.cos()[:, None], turn.sin()[:, None]
+    x, y = x[:, None] + a * c - b * s, y[:, None] + a * s + b * c
+    return ((x.abs() <= boxes[:, 3:4] / 2) & (y.abs() <= boxes[:, 4:5] / 2)).any(1)
+
+
 def scale_images(images, scale, final_size):
     """Scale and crop like BEVFusion's test pipeline, which uses Pillow's bicubic filter.
 
@@ -74,3 +88,12 @@ def decode_jpegs(data, sizes, device):
     from torchvision.io import ImageReadMode, decode_jpeg
     parts = torch.split(torch.from_numpy(data), [int(s) for s in sizes])
     return torch.stack(decode_jpeg(list(parts), mode=ImageReadMode.RGB, device=device))
+
+
+def load_images(frame, device):
+    """The six images of a frame, in whatever form it has them -> [6, 3, H, W] uint8 on the GPU."""
+    if 'gpu_images' in frame:
+        return torch.stack(frame['gpu_images'])
+    if 'images' in frame:
+        return torch.from_numpy(frame['images'].copy()).to(device).permute(0, 3, 1, 2)
+    return decode_jpegs(frame['jpeg'], frame['jpeg_sizes'], device)

@@ -59,9 +59,11 @@ class FrameBuilder:
         of the vehicle is compensated, so a slightly old image is better than no output.
     """
 
-    def __init__(self, lidar_to_ego, cameras=(), sweeps=10, history=0.55, slop=0.25):
+    def __init__(self, lidar_to_ego, cameras=(), sweeps=10, history=0.55, slop=0.25,
+                 merge=True):
         self.lidar_to_ego, self.cameras = np.asarray(lidar_to_ego, float), list(cameras)
         self.sweeps, self.history, self.slop = sweeps, history, slop
+        self.merge = merge                                 # false: only the newest cloud, not older ones
         self.poses, self.clouds = PoseBuffer(), deque()
         self.images = {c: deque(maxlen=12) for c in self.cameras}
         self.calib, self.run = {}, 0
@@ -82,7 +84,7 @@ class FrameBuilder:
             self.clouds.popleft()
 
     def add_image(self, name, time, image):
-        """image: [H, W, 3] RGB array, or the bytes of a JPEG file."""
+        """image: RGB array [H, W, 3], bytes of a JPEG file, or RGB tensor [3, H, W] on the GPU."""
         queue = self.images[name]
         if queue and time < queue[-1][0]:
             queue.clear()
@@ -127,7 +129,7 @@ class FrameBuilder:
         ego_to_global = self.poses.at(now)
         from_global = se3.inv(ego_to_global @ self.lidar_to_ego)
         parts = [np.c_[points, np.zeros(len(points), np.float32)]]
-        for time, p in reversed(clouds[:-1]):
+        for time, p in reversed(clouds[:-1] if self.merge else []):
             pose = self.poses.at(time)
             if now - time > self.history or pose is None:
                 break
@@ -135,7 +137,7 @@ class FrameBuilder:
             p = p[(np.abs(p[:, :2]) >= 1.0).any(1)]        # drop returns from the vehicle itself
             parts.append(np.c_[p[:, :3] @ T[:3, :3].T + T[:3, 3], p[:, 3],
                                np.full(len(p), now - time, np.float32)])
-        if len(parts) == 1:                                # as in training, at the start of a drive
+        if len(parts) == 1 and self.merge:                                # as in training, at the start of a drive
             far = parts[0][(np.abs(points[:, :2]) >= 1.0).any(1)]
             parts += [far] * self.sweeps
         out = {'points': np.concatenate(parts), 'sweep_sizes': np.array([len(p) for p in parts]),
@@ -150,6 +152,8 @@ class FrameBuilder:
                        cam_time=np.array([t for t, _ in found]))
             if isinstance(found[0][1], np.ndarray):
                 out['images'] = np.stack([i for _, i in found])
+            elif not isinstance(found[0][1], bytes):
+                out['gpu_images'] = [i for _, i in found]
             else:
                 out['jpeg'] = np.frombuffer(b''.join(i for _, i in found), np.uint8)
                 out['jpeg_sizes'] = np.array([len(i) for _, i in found])

@@ -131,7 +131,7 @@ def global_boxes(result, record, limit=500):
     b, scores = result['boxes'][order].astype(float), result['scores'][order]
     names = [CLASSES[k] for k in result['labels'][order]]
     centre = se3.apply(T, b[:, :3])
-    yaw = Rotation.from_euler('z', b[:, 6]).as_matrix().reshape(-1, 3, 3)
+    yaw = Rotation.from_euler('z', b[:, 6:7]).as_matrix().reshape(-1, 3, 3)
     q = Rotation.from_matrix((T[:3, :3] @ yaw).reshape(-1, 3, 3)).as_quat().reshape(-1, 4)
     v = np.c_[b[:, 7:9], np.zeros(len(b))] @ T[:3, :3].T
     return [{'sample_token': record['token'], 'translation': centre[i].tolist(),
@@ -175,6 +175,100 @@ class DetectionMetric:
         return {'NDS': s['nd_score'], 'mAP': s['mean_ap'], 'AP_car': ap['car'],
                 'AP_pedestrian': ap['pedestrian'], 'AP_bicycle': ap['bicycle'],
                 'pos_err_m': s['tp_errors']['trans_err'], 'vel_err': s['tp_errors']['vel_err']}
+
+
+# ---------------------------------------------------------------- planning metric
+def future_path(index, n, steps=6):
+    """Where the vehicle really went in the next 3 s: positions every 0.5 s, x forward and y left.
+
+    Returns the path and whether the scene is long enough for all of it.
+    """
+    now, path = index[n], []
+    turn = now['lidar_to_ego'][:2, :3]
+    back = se3.inv(now['ego_to_global'] @ now['lidar_to_ego'])
+    for r in index[n + 1:n + 1 + steps]:
+        if r['scene'] != now['scene']:
+            break
+        path.append(turn[:, :3] @ (back @ r['ego_to_global'] @ r['lidar_to_ego'])[:3, 3])
+    complete = len(path) == steps
+    path += [path[-1] if path else np.zeros(2)] * (steps - len(path))
+    return np.array(path), complete
+
+
+def command(path):
+    """The driving command used by nuScenes planners: read from the real path 3 s ahead."""
+    return 'left' if path[-1, 1] >= 2 else 'right' if path[-1, 1] <= -2 else 'straight'
+
+
+def _corners(x, y, length, width, yaw):
+    c, s = np.cos(yaw), np.sin(yaw)
+    p = np.array([[1, 1], [1, -1], [-1, -1], [-1, 1]]) * [length / 2, width / 2]
+    return p @ [[c, s], [-s, c]] + [x, y]
+
+
+class PlanningMetric:
+    """Open-loop planning error as in SparseDrive: distance to the real path, and how often the
+    planned path hits an object. The recorded drive goes on unchanged, so this says little about
+    driving in closed loop.
+    """
+
+    SIZE = (4.084, 1.85)
+
+    def __init__(self, nusc, index):
+        self.nusc, self.index = nusc, index
+        self.where = {r['token']: k for k, r in enumerate(index)}
+
+    def _objects(self, n, step):
+        from pyquaternion import Quaternion
+        now, later = self.index[n], self.index[n + step]
+        T = np.eye(4)
+        T[:3, :3] = now['lidar_to_ego'][:3, :3]
+        T = T @ se3.inv(now['ego_to_global'] @ now['lidar_to_ego'])
+        shapes = []
+        for token in self.nusc.get('sample', later['token'])['anns']:
+            a = self.nusc.get('sample_annotation', token)
+            if not a['num_lidar_pts']:
+                continue
+            x, y, _ = se3.apply(T, np.array([a['translation']]))[0]
+            if np.hypot(x, y) < 80:
+                ahead = T[:3, :3] @ Quaternion(a['rotation']).rotation_matrix[:, 0]
+                w, length, _ = a['size']
+                shapes.append(_corners(x, y, length, w, np.arctan2(ahead[1], ahead[0])))
+        return shapes
+
+    def _hits(self, n, path):
+        from shapely.geometry import Polygon
+        yaw = np.zeros(len(path))
+        if np.linalg.norm(path[-1] - path[0]) >= 0.5:
+            p = np.r_[np.zeros((1, 2)), path]
+            d = np.r_[p[2:] - p[:-2], p[-1:] - p[-2:-1]]
+            yaw = np.arctan2(d[:, 1], d[:, 0])
+        hits = []
+        for k, (x, y) in enumerate(path):                  # their convention: 0.5 m ahead
+            ego = Polygon(_corners(x + 0.5 * np.cos(yaw[k]), y + 0.5 * np.sin(yaw[k]), *self.SIZE,
+                                   yaw[k]))
+            hits.append(any(ego.intersects(Polygon(s)) for s in self._objects(n, k + 1)))
+        return np.array(hits)
+
+    def __call__(self, plans):
+        """plans: {token: [6, 2] positions}"""
+        dist, hit = [], []
+        for token, plan in plans.items():
+            truth, complete = future_path(self.index, self.where[token])
+            if complete:
+                plan = np.asarray(plan, float)
+                dist.append(np.linalg.norm(plan - truth, axis=1))
+                hits = self._hits(self.where[token], plan)
+                if hits.any():                             # only then the slower second check
+                    hits &= ~self._hits(self.where[token], truth)
+                hit.append(hits)
+        if not dist:
+            return {}
+        dist, hit = np.mean(dist, 0), np.mean(hit, 0) * 100
+        upto = [2, 4, 6]                                   # means over 0..1 s, 0..2 s and 0..3 s
+        L2, col = [dist[:k].mean() for k in upto], [hit[:k].mean() for k in upto]
+        return {'L2_1s_m': L2[0], 'L2_2s_m': L2[1], 'L2_3s_m': L2[2], 'L2_avg_m': np.mean(L2),
+                'collision_3s_%': col[2], 'collision_avg_%': np.mean(col)}
 
 
 # ---------------------------------------------------------------- occupancy metric

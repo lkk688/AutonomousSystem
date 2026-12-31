@@ -61,11 +61,13 @@ def overlap_matrix(a, b):
 
 def nms(boxes, scores, threshold):
     """Indices kept by greedy non-maximum suppression."""
-    order, keep = np.argsort(-scores), []
-    area = boxes[:, 2] * boxes[:, 3]
-    while len(order):
-        i, order = order[0], order[1:]
-        keep.append(int(i))
-        inter = overlap_matrix(boxes[i:i + 1], boxes[order])[0]
-        order = order[inter / (area[i] + area[order] - inter) <= threshold]
+    order = np.argsort(-scores)
+    b = boxes[order]
+    area, inter = b[:, 2] * b[:, 3], overlap_matrix(b, b)
+    near = inter > threshold * (area[:, None] + area[None] - inter)
+    keep, dropped = [], np.zeros(len(b), bool)
+    for i in range(len(b)):
+        if not dropped[i]:
+            keep.append(int(order[i]))
+            dropped |= near[i]
     return np.array(keep, int)

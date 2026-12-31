@@ -4,6 +4,7 @@
 #   AD_MMDET3D_PYTHON    interpreter with mmdet3d 1.4
 #   AD_MMDET3D_ROOT      MMDetection3D checkout with the BEVFusion and StreamPETR projects
 #   AD_DDM_ROOT          DeepDataMiningLearning checkout
+#   AD_FSHNET_ROOT, AD_WEIGHTS   for fshnet: its checkout, and the folder with the weights
 split: val
 models:
   # LiDAR only. Published NDS 0.696.
@@ -14,6 +15,16 @@ models:
       root: ${AD_MMDET3D_ROOT}
       config: projects/BEVFusion/configs/bevfusion_lidar_voxel0075_second_secfpn_8xb4-cyclic-20e_nus-3d.py
       checkpoint: modelzoo_mmdetection3d/bevfusion_lidar_voxel0075_second_secfpn_8xb4-cyclic-20e_nus-3d-2628f933.pth
+
+  # LiDAR only, newer (2025) and more accurate. Published NDS 0.718, mAP 0.686. Uses the checkout of
+  # github.com/Say2L/FSHNet and its nuScenes weights; the environment only needs PyTorch and spconv.
+  fshnet:
+    enabled: false
+    name: fshnet
+    python: ${AD_MMDET3D_PYTHON}
+    params:
+      root: ${AD_FSHNET_ROOT}
+      checkpoint: ${AD_WEIGHTS}/fshnet_nusc.pth
 
   # LiDAR and six cameras. Published NDS 0.714.
   bevfusion_fusion:
@@ -49,6 +60,15 @@ models:
     params:
       root: ${AD_DDM_ROOT}
       checkpoint: DeepDataMiningLearning/ngperception/output/lss_occ_train/lss_occ.pth
+
+  # Semantic occupancy from the cameras of three moments. Published mIoU 0.378.
+  flashocc:
+    enabled: false
+    name: flashocc
+    python: ${AD_MMDET3D_PYTHON}
+    params:
+      root: ${AD_DDM_ROOT}
+      checkpoint: Others/FlashOCC/ckpts/flashocc-r50-4d-stereo.pth
 
   # Cameras and LiDAR. This checkpoint was also trained on validation scenes, so its score here
   # is too high. Off by default; use it for demonstrations, not for comparisons.

@@ -34,19 +34,24 @@ def _prefetch(items, load, ahead=4):
 def _run_scenes(args):
     """Run all models on some scenes, frame by frame in temporal order."""
     cfg, root, index, first = args
-    from .nuscenes_data import NuScenesFrames, OccupancyMetric, global_boxes, load_occupancy
+    from .nuscenes_data import (NuScenesFrames, OccupancyMetric, command, future_path,
+                                global_boxes, load_occupancy)
     data = NuScenesFrames(root, index, cfg.get('jpeg', False))
     models = {k: build_model(v, cfg.get('plugins')) for k, v in cfg['models'].items()}
     boxes, occ, ms = {k: {} for k in models}, {}, {k: [] for k in models}
+    plans = {k: {} for k in models}
     t0 = time.time()
     for n, frame in enumerate(_prefetch(range(len(data)), data.__getitem__)):
         record, truth = index[n], None
+        frame['command'] = command(future_path(index, n)[0])
         for k, model in models.items():
             t = time.perf_counter()
             out = model.run(frame)
             ms[k].append((time.perf_counter() - t) * 1e3)
             if 'boxes' in out:
                 boxes[k][record['token']] = global_boxes(out, record)
+            if 'trajectory' in out:
+                plans[k][record['token']] = out['trajectory']
             if 'occupancy' in out:
                 truth = truth or load_occupancy(root, record)
                 if truth is not None:
@@ -57,13 +62,13 @@ def _run_scenes(args):
     for m in models.values():
         if hasattr(m, 'close'):
             m.close()
-    return {k: v for k, v in boxes.items() if v}, {k: m.confusion for k, m in occ.items()}, ms
+    return {k: v for k, v in boxes.items() if v}, {k: m.confusion for k, m in occ.items()}, ms, plans
 
 
 def evaluate_nuscenes(cfg, scenes=0, jobs=1):
     from nuscenes import NuScenes
 
-    from .nuscenes_data import DetectionMetric, OccupancyMetric, load_index
+    from .nuscenes_data import DetectionMetric, OccupancyMetric, PlanningMetric, load_index
     root = expand(cfg.get('root', '${NUSCENES_ROOT}'))
     split = cfg.get('split', 'val')
     nusc = NuScenes('v1.0-trainval', root, verbose=False)
@@ -83,13 +88,17 @@ def evaluate_nuscenes(cfg, scenes=0, jobs=1):
     tokens = [r['token'] for r in index if r['scene'] in set(names)]
     print(f'{len(tokens)} frames from {len(names)} scenes', flush=True)
 
-    tables, metric = {'3D detection': [], 'Occupancy': []}, None
+    tables, metric = {'3D detection': [], 'Planning, open loop': [], 'Occupancy': []}, None
     for name in cfg['models']:
         speed = float(np.median(np.concatenate([s[2][name] for s in shards])))
         found = {t: b for s in shards for t, b in s[0].get(name, {}).items()}
         if found:
             metric = metric or DetectionMetric(nusc, split, tokens)
             tables['3D detection'].append({'model': name, **metric(found), 'ms': speed})
+        paths = {t: p for s in shards for t, p in s[3].get(name, {}).items()}
+        if paths:
+            tables['Planning, open loop'].append(
+                {'model': name, **PlanningMetric(nusc, index)(paths), 'ms': speed})
         grids = [s[1][name] for s in shards if name in s[1]]
         if grids:
             occ = OccupancyMetric()

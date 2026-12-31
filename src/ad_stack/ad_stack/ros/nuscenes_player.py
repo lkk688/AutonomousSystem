@@ -3,6 +3,7 @@ import json
 import os
 import threading
 import time
+from array import array
 
 import numpy as np
 import rclpy
@@ -11,7 +12,7 @@ from geometry_msgs.msg import TransformStamped
 from nav_msgs.msg import Odometry
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from sensor_msgs.msg import CameraInfo, CompressedImage, PointCloud2, PointField
+from sensor_msgs.msg import CameraInfo, CompressedImage, Image, PointCloud2, PointField
 from sensor_msgs_py import point_cloud2
 from std_msgs.msg import Header
 from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
@@ -59,13 +60,16 @@ class NuScenesPlayer(Node):
         self.loop = self.declare_parameter('loop', True).value
         # Keep the recorded time stamps, to compare results with the annotations.
         self.original = self.declare_parameter('original_time', False).value
+        self.jpeg = self.declare_parameter('compressed', True).value   # false: raw images
         version = self.declare_parameter('version', 'v1.0-trainval').value
         name, self.events = load_scene(self.root, scene, version)
         self.cloud_pub = self.create_publisher(PointCloud2, 'points', 5)
         self.odom_pub = self.create_publisher(Odometry, 'odom', 100)
         self.image_pub, self.info_pub = {}, {}
         for c in CAMERAS:
-            self.image_pub[c] = self.create_publisher(CompressedImage, f'{c.lower()}/compressed', 5)
+            self.image_pub[c] = (
+                self.create_publisher(CompressedImage, f'{c.lower()}/compressed', 5) if self.jpeg
+                else self.create_publisher(Image, f'{c.lower()}/image', 5))
             self.info_pub[c] = self.create_publisher(CameraInfo, f'{c.lower()}/camera_info', 5)
         self.tf, self.static_tf = TransformBroadcaster(self), StaticTransformBroadcaster(self)
         fixed, seen = [], set()
@@ -103,7 +107,12 @@ class NuScenesPlayer(Node):
 
     def load(self, e):
         with open(os.path.join(self.root, e['file']), 'rb') as f:
-            return f.read()
+            body = f.read()
+        if self.jpeg or e['name'] == 'LIDAR_TOP':
+            return body
+        import cv2
+        image = cv2.imdecode(np.frombuffer(body, np.uint8), cv2.IMREAD_COLOR)
+        return array('B', cv2.cvtColor(image, cv2.COLOR_BGR2RGB).tobytes())   # fast to publish
 
     def publish(self, e, body, stamp):
         odom = Odometry(child_frame_id='base_link')
@@ -126,7 +135,13 @@ class NuScenesPlayer(Node):
         info.d, info.k, info.r = [0.0] * 5, K.ravel().tolist(), np.eye(3).ravel().tolist()
         info.p = np.c_[K, np.zeros(3)].ravel().tolist()
         self.info_pub[name].publish(info)
-        self.image_pub[name].publish(CompressedImage(header=header, format='jpeg', data=body))
+        if self.jpeg:
+            msg = CompressedImage(header=header, format='jpeg', data=body)
+        else:
+            h, w = e['size']
+            msg = Image(header=header, height=h, width=w, encoding='rgb8', step=3 * w)
+            msg.data = body
+        self.image_pub[name].publish(msg)
 
 
 def main():

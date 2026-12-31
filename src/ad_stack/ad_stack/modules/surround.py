@@ -7,16 +7,21 @@ frame (made by nuscenes_data.NuScenesFrames, or from live sensors):
   sweep_sizes    points per sweep; the current one comes first, then up to ten older ones
   images         [6, H, W, 3]  RGB, in the order of CAMERAS
   jpeg, jpeg_sizes   instead of images: six JPEG files one after the other, and their sizes
+  gpu_images     instead of images: six RGB tensors [3, H, W] that are already on the GPU
   intrinsics     [6, 3, 3]
   cam_to_lidar   [6, 4, 4]  includes the vehicle motion between the two exposures
   cam_to_ego, lidar_to_ego, ego_to_global   calibration and pose
   time, cam_time, scene
+  command        'left', 'right' or 'straight', for models that plan a path
 
 result, depending on the model:
   boxes [M, 9]  x, y, z (centre), length, width, height, yaw, vx, vy in the LiDAR frame,
                 with labels [M] (index into CLASSES) and scores [M]
   occupancy [200, 200, 16]  class per 0.4 m voxel in the vehicle frame, 17 = free
   trajectory [T, 2]  future positions, x forward and y left
+  futures [M, 12, 2]  most likely path of each box, every 0.5 s, in the LiDAR frame
+  map_lines [K, 20, 2]  road lines in the LiDAR frame, with map_labels [K] (index into MAP_CLASSES)
+                        and map_scores [K]
 
 The models themselves are not part of this package: they are imported from checkouts whose paths
 are given in the config.
@@ -31,6 +36,7 @@ from ..registry import register
 
 CLASSES = ('car', 'truck', 'construction_vehicle', 'bus', 'trailer', 'barrier', 'motorcycle',
            'bicycle', 'pedestrian', 'traffic_cone')
+MAP_CLASSES = ('crossing', 'divider', 'boundary')
 CAMERAS = ('CAM_FRONT', 'CAM_FRONT_RIGHT', 'CAM_FRONT_LEFT', 'CAM_BACK', 'CAM_BACK_LEFT',
            'CAM_BACK_RIGHT')
 
@@ -45,13 +51,17 @@ def _enter(root):
 
 
 def _load_mmengine(path):
+    from mmengine.logging.history_buffer import HistoryBuffer
+    return _load_numpy(path, [HistoryBuffer])
+
+
+def _load_numpy(path, others=()):
     """Load a checkpoint that also contains training logs, still without running its code."""
     import torch
-    from mmengine.logging.history_buffer import HistoryBuffer
     # NumPy 2 moved these two functions; checkpoints name the old location.
     core = import_module('numpy._core.multiarray' if np.__version__[0] != '1'
                          else 'numpy.core.multiarray')
-    allowed = [HistoryBuffer, np.ndarray, np.dtype, *{type(np.dtype(t)) for t in 'fdilqLQ?'},
+    allowed = [*others, np.ndarray, np.dtype, *{type(np.dtype(t)) for t in 'fdilqLQ?'},
                *((getattr(core, f), f'numpy.core.multiarray.{f}') for f in ('_reconstruct', 'scalar'))]
     with torch.serialization.safe_globals(allowed):
         return torch.load(path, map_location='cpu', weights_only=True)
@@ -61,6 +71,8 @@ def _images(frame):
     """The six images as RGB arrays, also when the frame holds JPEG files."""
     if 'images' in frame:
         return frame['images']
+    if 'gpu_images' in frame:
+        return np.stack([x.permute(1, 2, 0).cpu().numpy() for x in frame['gpu_images']])
     import io
 
     from PIL import Image
@@ -162,10 +174,7 @@ class Mmdet3d:
                                     for s in self.pipeline.transforms]
 
     def _gpu_images(self, frame):
-        if 'images' in frame:
-            x = self.torch.from_numpy(np.ascontiguousarray(frame['images']))
-            return x.to(self.device).permute(0, 3, 1, 2)
-        return self.bev_ops.decode_jpegs(frame['jpeg'], frame['jpeg_sizes'], self.device)
+        return self.bev_ops.load_images(frame, self.device)
 
     def run(self, frame):
         points = np.array(frame['points'][:frame['sweep_sizes'][:self.sweeps].sum()], np.float32)
@@ -199,6 +208,119 @@ class Mmdet3d:
         boxes = self.torch.cat([b.gravity_center, b.dims, b.tensor[:, 6:9]], 1).cpu().numpy()
         return {'boxes': boxes, 'scores': pred.scores_3d.cpu().numpy(),
                 'labels': self.order[pred.labels_3d.cpu().numpy()]}
+
+
+@register('surround_model', 'cuda_bevfusion')
+class CudaBevFusion:
+    """BEVFusion from NVIDIA's Lidar_AI_Solution: C++, CUDA kernels and TensorRT instead of
+    PyTorch. scripts/setup_cuda_bevfusion.sh compiles it and builds the TensorRT engines.
+
+    variant: swint (most accurate), resnet50, or resnet50int8 (fastest).
+    """
+
+    SCALE, SIZE = 0.48, (256, 704)                         # fixed in their code
+
+    def __init__(self, root, variant='resnet50int8'):
+        _enter(root)
+        import ctypes
+        for lib in ('libspconv.so', 'libbevfusion_core.so'):
+            ctypes.CDLL(os.path.abspath(f'build/{lib}'), ctypes.RTLD_GLOBAL)
+        sys.path.insert(0, os.path.abspath('build'))
+        import libpybev
+        base = f'model/{variant}'
+        parts = [f'{base}/build/camera.backbone.plan', f'{base}/build/camera.vtransform.plan',
+                 f'{base}/lidar.backbone.xyz.onnx', f'{base}/build/fuser.plan',
+                 f'{base}/build/head.bbox.plan']
+        missing = [p for p in parts if not os.path.exists(p)]
+        if missing:
+            raise FileNotFoundError(f'{root}: {missing} not found; run the setup script')
+        self.core = libpybev.load_bevfusion(*parts, 'int8' if 'int8' in variant else 'fp16')
+        if self.core is None:
+            raise RuntimeError('CUDA-BEVFusion did not load; see its messages above')
+
+    def run(self, frame):
+        images = np.ascontiguousarray(_images(frame))
+        if images.shape[1:3] != (900, 1600):
+            raise ValueError('CUDA-BEVFusion is compiled for images of 1600 x 900 pixels')
+        n = len(images)
+        K = np.tile(np.eye(4), (n, 1, 1))
+        K[:, :3, :3] = frame['intrinsics']
+        crop = np.eye(4)
+        crop[0, 0] = crop[1, 1] = self.SCALE
+        crop[0, 3] = -(int(1600 * self.SCALE) - self.SIZE[1]) // 2
+        crop[1, 3] = -(int(900 * self.SCALE) - self.SIZE[0])
+        to_lidar = frame['cam_to_lidar']
+
+        def matrices(a):
+            return np.ascontiguousarray(a, np.float32)[None]
+        self.core.update(matrices(to_lidar), matrices(K), matrices(K @ np.linalg.inv(to_lidar)),
+                         matrices(np.tile(crop, (n, 1, 1))))
+        points = np.ascontiguousarray(frame['points'][:300000], np.float16)
+        out = self.core.forward(images[None], points, with_normalization=True)
+        out = np.array(out, np.float32).reshape(-1, 11)
+        # They use an older box convention: width before length, angle from the -y axis.
+        yaw = -out[:, 6] - np.pi / 2
+        boxes = np.c_[out[:, :3], out[:, 4], out[:, 3], out[:, 5], yaw, out[:, 7:9]]
+        boxes[:, 2] += boxes[:, 5] / 2                     # bottom -> centre
+        return {'boxes': boxes, 'scores': out[:, 10], 'labels': out[:, 9].astype(int)}
+
+
+@register('surround_model', 'fshnet')
+class FshNet:
+    """FSHNet (Liu et al., CVPR 2025): LiDAR-only detector that works on sparse voxels, with
+    attention between distant ones.
+
+    Runs the original repository without installing it. Needs spconv; its other compiled parts
+    (Triton kernels, torch_scatter, rotated NMS) are replaced here by plain PyTorch.
+    """
+
+    SWEEPS = 10                                            # the current one and nine older ones
+
+    def __init__(self, root, checkpoint, config='tools/cfgs/nuscenes_models/fshnet.yaml',
+                 device='cuda', max_objects=300):
+        checkpoint = os.path.abspath(checkpoint)
+        _enter(root)
+        import torch
+        import yaml
+        from ..nn import sparse_ops
+        self.torch, self.device, self.max_objects = torch, device, max_objects
+        parts = sparse_ops.install_fshnet(os.path.abspath('pcdet'))
+        with open(config) as f:
+            cfg = yaml.safe_load(f)
+        net, data = sparse_ops.attributes(cfg['MODEL']), cfg['DATA_CONFIG']
+        size = next(s['VOXEL_SIZE'] for s in data['DATA_PROCESSOR'] if 'VOXEL_SIZE' in s)
+        area = np.array(data['POINT_CLOUD_RANGE'], np.float32)
+        grid = np.round((area[3:] - area[:3]) / size).astype(np.int64)
+        common = {'voxel_size': size, 'grid_size': grid, 'point_cloud_range': area}
+        self.model = torch.nn.ModuleDict({
+            'vfe': parts['vfe'](net.VFE, num_point_features=5, **common),
+            'backbone_3d': parts['backbone'](net.BACKBONE_3D, input_channels=64,
+                                             class_names=cfg['CLASS_NAMES'], **common),
+            'dense_head': parts['head'](net.DENSE_HEAD, net.DENSE_HEAD.INPUT_FEATURES, 10,
+                                        cfg['CLASS_NAMES'], **common)})
+        state = _load_numpy(checkpoint)['model_state']
+        state = {k: v for k, v in state.items() if k != 'global_step'}
+        own = self.model.state_dict()                      # spconv versions order the axes differently
+        for k, v in state.items():
+            if k in own and v.shape != own[k].shape and v.dim() >= 4:
+                state[k] = v.permute(*range(1, v.dim()), 0)
+        self.model.load_state_dict(state)
+        self.model.to(device).eval()
+        self.order = _reorder(cfg['CLASS_NAMES'])
+
+    def run(self, frame):
+        t = self.torch
+        points = t.from_numpy(np.array(frame['points'][:frame['sweep_sizes'][:self.SWEEPS].sum()],
+                                       np.float32)).to(self.device)
+        batch = {'points': t.nn.functional.pad(points, (1, 0)), 'batch_size': 1}
+        with t.inference_mode():
+            for part in self.model.values():
+                batch = part(batch)
+        out = batch['final_box_dicts'][0]
+        best = out['pred_scores'].argsort(descending=True)[:self.max_objects]
+        return {'boxes': out['pred_boxes'][best].float().cpu().numpy(),
+                'scores': out['pred_scores'][best].float().cpu().numpy(),
+                'labels': self.order[out['pred_labels'][best].cpu().numpy() - 1]}
 
 
 @register('surround_model', 'streampetr')
@@ -254,6 +376,202 @@ class StreamPetr:
                 'labels': self.order[labels.cpu().numpy()]}
 
 
+@register('surround_model', 'sparse4d')
+class Sparse4D:
+    """Camera-only models that keep a list of objects instead of a bird's-eye-view grid:
+    Sparse4Dv3 (detection and tracking), and SparseDrive and DiffusionDrive (end to end: detection,
+    road lines, motion prediction and planning).
+
+    Runs the original repositories without MMCV and without compiling anything. Feed frames in
+    order; the memory is cleared when `scene` changes. The planner needs `command`.
+    half: run the image backbone in 16-bit floating point; results change slightly.
+    memory_interval: the models were trained on frames 0.5 s apart and rely on it; the planners even
+    infer the speed from it. When frames come faster, each one continues from the memory of the
+    frame about this many seconds earlier. 0 continues from the last frame. `ids` of tracks are
+    then only consistent between frames that follow each other in this way.
+    """
+
+    COMMANDS = ('right', 'left', 'straight')
+
+    def __init__(self, root, config, checkpoint, device='cuda', half=True, seed=0,
+                 memory_interval=0.5):
+        checkpoint = os.path.abspath(checkpoint)
+        _enter(root)
+        import runpy
+        import tempfile
+
+        import torch
+        from ..nn import bev_ops, mmcv1
+        self.torch, self.device, self.bev_ops, self.seed = torch, device, bev_ops, seed
+        self.memory_interval, self.past = memory_interval, []
+        mmcv1.install()
+        plugin = os.path.abspath('projects/mmdet3d_plugin')
+        name = 'projects.mmdet3d_plugin'
+        mmcv1.package('projects', os.path.dirname(plugin))
+        mmcv1.package(name, plugin)
+        mmcv1.package(f'{name}.datasets', f'{plugin}/datasets')
+        # Their compiled sampling operation and flash-attn are replaced by plain PyTorch.
+        ops = mmcv1.package(f'{name}.ops', f'{plugin}/ops')
+        ops.deformable_aggregation_function = mmcv1.deformable_aggregation
+        ops.feature_maps_format = self._pack
+        try:                                               # must not see the empty flash_attn
+            import diffusers.schedulers  # noqa: F401
+        except ImportError:
+            pass                                           # only DiffusionDrive needs it
+        for flash in ('flash_attn', 'flash_attn.flash_attn_interface', 'flash_attn.bert_padding'):
+            mmcv1.package(flash, '')
+        vars(sys.modules['flash_attn.flash_attn_interface']).update(
+            flash_attn_unpadded_kvpacked_func=None)
+        vars(sys.modules['flash_attn.bert_padding']).update(
+            unpad_input=None, pad_input=None, index_first_axis=None)
+        import_module(f'{name}.models')
+        if os.path.exists(f'{plugin}/models/motion/motion_blocks_v11.py'):
+            import_module(f'{name}.models.motion.motion_blocks_v11')   # not in their __init__
+        decoder = sys.modules.get(f'{name}.models.motion.decoder')
+        if decoder:                                        # theirs goes through NumPy: slow
+            decoder.corners_in_box = bev_ops.corners_in_box
+        mmcv1.ATTENTION.types['MultiheadFlashAttention'] = mmcv1.FlashAttention
+
+        cfg = runpy.run_path(config)
+        state = torch.load(checkpoint, map_location='cpu', weights_only=True)['state_dict']
+        model = cfg['model']
+        model['img_backbone'].pop('pretrained', None)
+        head = model['head']
+        with tempfile.TemporaryDirectory() as folder:      # the checkpoint has the anchors, too
+            def anchors(owner, entry, key):
+                owner[entry] = f'{folder}/{key}.npy'
+                np.save(owner[entry], state[key].numpy())
+            if 'det_head' in head:
+                for part in ('det_head', 'map_head'):
+                    anchors(head[part]['instance_bank'], 'anchor',
+                            f'head.{part}.instance_bank.anchor')
+                for entry in ('motion_anchor', 'plan_anchor'):
+                    anchors(head['motion_plan_head'], entry, f'head.motion_plan_head.{entry}')
+            else:
+                anchors(head['instance_bank'], 'anchor', 'head.instance_bank.anchor')
+            self.model = mmcv1.MODELS.build(model)
+        result = self.model.load_state_dict(state, strict=False)
+        if result.missing_keys or result.unexpected_keys:
+            raise RuntimeError(f'The checkpoint does not fit: {result.missing_keys[:3]} missing, '
+                               f'{result.unexpected_keys[:3]} unexpected')
+        self.model.to(device).eval()
+        for m in self.model.modules():
+            for part in ('kps_generator', 'anchor_handler'):
+                if hasattr(m, part) and hasattr(getattr(m, part), 'to'):
+                    getattr(m, part).to(device)
+        if half:
+            net = self.model.extract_feat
+
+            def extract(*args, **kwargs):
+                with torch.autocast('cuda', torch.float16):
+                    return net(*args, **kwargs)
+            self.model.extract_feat = extract
+        norm = cfg['img_norm_cfg']
+        self.mean, self.std = (torch.tensor(norm[k], device=device)[:, None, None]
+                               for k in ('mean', 'std'))
+        self.size = cfg['input_shape'][::-1]
+        self.order, self.scene = _reorder(cfg['class_names']), None
+
+    def _pack(self, maps, inverse=False):
+        """All scales and cameras in one tensor, in the layout of deformable_aggregation()."""
+        t = self.torch
+        if inverse:
+            features, shapes, _ = maps
+            parts = features.split(shapes[0].prod(-1).tolist(), 2)
+            return [[p.transpose(2, 3).unflatten(3, s) for p, s in zip(parts, shapes[0].tolist())]]
+        features = t.cat([m.flatten(3).transpose(2, 3) for m in maps], 2).float()
+        shapes = t.tensor([list(m.shape[-2:]) for m in maps], device=features.device)
+        shapes = shapes.expand(features.shape[1], -1, -1)
+        area = shapes[0].prod(-1)
+        starts = t.cat([area.new_zeros(1), area.cumsum(0)[:-1]]).expand(features.shape[1], -1)
+        return [features, shapes, starts]
+
+    def _memories(self):
+        return [m for m in self.model.modules()
+                if type(m).__name__ in ('InstanceBank', 'InstanceQueue')]
+
+    def _reset(self):
+        self.past = []
+        for m in self._memories():
+            m.reset()
+
+    def _keep(self, v):
+        if isinstance(v, list):
+            return list(v)
+        counter = isinstance(v, self.torch.Tensor) and not v.is_floating_point()
+        return v.clone() if counter else v
+
+    def _state(self):
+        """The changeable part of the memories. The models change only lists and counters in place,
+        so only those are copied."""
+        return [{k: self._keep(v) for k, v in vars(m).items() if not k.startswith('_')}
+                for m in self._memories()]
+
+    def _recall(self, now):
+        """Load the memory of the frame that is closest to `memory_interval` old."""
+        if not self.memory_interval:
+            self.past = []
+            return
+        self.past = [p for p in self.past if 0 < now - p[0] < 4 * self.memory_interval]
+        old = [p for p in self.past if now - p[0] > 0.7 * self.memory_interval]
+        if not old:                                        # just started: without memory
+            for m in self._memories():
+                m.reset()
+            return
+        state = min(old, key=lambda p: abs(now - p[0] - self.memory_interval))[1]
+        for m, content in zip(self._memories(), state):
+            vars(m).update({k: self._keep(v) for k, v in content.items()})
+
+    def run(self, frame):
+        t = self.torch
+        if frame['scene'] != self.scene:
+            self._reset()
+            self.scene = frame['scene']
+        img = self.bev_ops.load_images(frame, self.device)
+        H, W = img.shape[-2:]
+        img, T = self.bev_ops.scale_images(img, max(self.size[0] / H, self.size[1] / W), self.size)
+        img = (img.float() - self.mean) / self.std
+        n = len(img)
+        K = np.tile(np.eye(4), (n, 1, 1))
+        K[:, :3, :3] = frame['intrinsics']
+        to_pixel = np.array(T, float)
+        to_pixel[:2, 2], to_pixel[:2, 3] = to_pixel[:2, 3], 0   # crop before dividing by depth
+        project = to_pixel @ K @ np.linalg.inv(frame['cam_to_lidar'])
+        pose = frame['ego_to_global'] @ frame['lidar_to_ego']
+        command = np.zeros(3)
+        command[self.COMMANDS.index(str(frame.get('command', 'straight')))] = 1
+
+        def tensor(a, dtype=t.float32):
+            return t.as_tensor(np.asarray(a), dtype=dtype, device=self.device)[None]
+        self._recall(frame['time'])
+        if self.seed is not None:                          # DiffusionDrive starts from noise
+            t.manual_seed(self.seed)
+        with t.inference_mode():
+            out = self.model.simple_test(
+                img[None], projection_mat=tensor(project), gt_ego_fut_cmd=tensor(command),
+                image_wh=tensor(np.tile([self.size[1], self.size[0]], (n, 1))),
+                timestamp=tensor(frame['time'], t.float64),
+                img_metas=[{'T_global': pose, 'T_global_inv': np.linalg.inv(pose),
+                            'timestamp': float(frame['time'])}])[0]['img_bbox']
+        self.past.append((frame['time'], self._state()))
+        out = {k: v.float().cpu().numpy() if isinstance(v, t.Tensor) and v.is_floating_point()
+               else v.cpu().numpy() if isinstance(v, t.Tensor) else v for k, v in out.items()}
+        result = {'boxes': out['boxes_3d'][:, :9], 'scores': out['scores_3d'],
+                  'labels': self.order[out['labels_3d']]}
+        if 'instance_ids' in out:
+            result['ids'] = out['instance_ids']
+        if 'trajs_3d' in out:
+            best = out['trajs_score'].argmax(1)
+            result['futures'] = out['trajs_3d'][np.arange(len(best)), best]
+        if 'vectors' in out:
+            result.update(map_lines=np.asarray(out['vectors'], np.float32).reshape(-1, 20, 2),
+                          map_scores=np.asarray(out['scores']), map_labels=np.asarray(out['labels']))
+        if 'final_planning' in out:                        # LiDAR axes -> x forward, y left
+            path = out['final_planning']
+            result['trajectory'] = path @ frame['lidar_to_ego'][:2, :2].T.astype(np.float32)
+        return result
+
+
 @register('surround_model', 'occupancy_lss')
 class OccupancyLss:
     """Semantic occupancy from cameras, optionally with LiDAR, by lifting image features into a
@@ -305,6 +623,70 @@ class OccupancyLss:
         with self.torch.inference_mode():
             occ = self.model(tensor(img), tensor(pose[:, :3, :3]), tensor(pose[:, :3, 3]),
                              tensor(K), lidar_vox=lidar)[0]
+        return {'occupancy': occ[0].argmax(0).byte().cpu().numpy()}
+
+
+@register('surround_model', 'flashocc')
+class FlashOcc:
+    """FlashOcc-4D-Stereo (Yu et al., 2023): semantic occupancy from the cameras of three moments,
+    as ported in DeepDataMiningLearning (ngperception.flashocc).
+
+    It was trained with 0.5 s between the moments; `interval` is the least time between them.
+    """
+
+    ORDER = [2, 0, 1, 4, 3, 5]                             # its cameras, as indices into CAMERAS
+    MEAN, STD = (123.675, 116.28, 103.53), (58.395, 57.12, 57.375)
+    SIZE, MOMENTS = (256, 704), 3
+
+    def __init__(self, root, checkpoint, interval=0.4, device='cuda'):
+        _enter(root)
+        import torch
+        from DeepDataMiningLearning.ngperception.flashocc.model_stereo import FlashOccBEVStereo4D
+        from ..nn import bev_ops
+        self.torch, self.bev_ops, self.device, self.interval = torch, bev_ops, device, interval
+        self.model, missing, unexpected = FlashOccBEVStereo4D.from_official_checkpoint(checkpoint)
+        if missing or unexpected:
+            raise RuntimeError(f'The checkpoint does not fit: {missing[:3]} {unexpected[:3]}')
+        self.model.to(device).eval()
+        self.scene, self.past = None, []
+
+    def run(self, frame):
+        t = self.torch
+        if frame['scene'] != self.scene:
+            self.scene, self.past = frame['scene'], []
+        img = self.bev_ops.load_images(frame, self.device)[self.ORDER]
+        W = img.shape[-1]
+        img, T = self.bev_ops.scale_images(img, self.SIZE[1] / W, self.SIZE)
+        # Blue and red are swapped but the averages are not; the weights were trained this way.
+        img = img.flip(1)
+        mean, std = (t.tensor(v, device=self.device)[:, None, None] for v in (self.MEAN, self.STD))
+        img = (img - mean) / std
+
+        def tensor(a):
+            return t.as_tensor(np.asarray(a), dtype=t.float32, device=self.device)
+        to_ego, to_lidar = frame['cam_to_ego'][self.ORDER], frame['cam_to_lidar'][self.ORDER]
+        to_global = (frame['ego_to_global'] @ frame['lidar_to_ego'] @ to_lidar
+                     @ np.linalg.inv(to_ego))              # pose of the vehicle at each exposure
+        now = {'time': frame['time'], 'img': img, 'to_ego': to_ego, 'to_global': to_global,
+               'K': frame['intrinsics'][self.ORDER]}
+        moments = [now]
+        for old in reversed(self.past):
+            if len(moments) < self.MOMENTS and moments[-1]['time'] - old['time'] >= self.interval:
+                moments.append(old)
+        moments += [moments[-1]] * (self.MOMENTS - len(moments))
+        self.past = [m for m in self.past if now['time'] - m['time'] < 5 * self.interval] + [now]
+        n = 6 * self.MOMENTS
+        turn, shift = np.tile(np.eye(3), (n, 1, 1)), np.zeros((n, 3))
+        turn[:, :2, :2], shift[:, :2] = T[:2, :2], T[:2, 3]
+        # Positions relative to the present, as global coordinates are too large for float32.
+        origin = np.linalg.inv(frame['ego_to_global'])
+        inputs = [t.stack([m['img'] for m in moments], 1).flatten(0, 1),
+                  tensor(np.concatenate([m['to_ego'] for m in moments])),
+                  tensor(np.concatenate([origin @ m['to_global'] for m in moments])),
+                  tensor(np.concatenate([m['K'] for m in moments])), tensor(turn), tensor(shift),
+                  tensor(np.eye(3))]
+        with t.no_grad():
+            occ = self.model([x[None] for x in inputs])
         return {'occupancy': occ[0].argmax(0).byte().cpu().numpy()}
 
 
