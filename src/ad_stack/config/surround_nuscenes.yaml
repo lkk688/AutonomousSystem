@@ -1,0 +1,62 @@
+# High-accuracy models that need a strong GPU. Set enabled: false to skip one, or choose with
+# --only on the command line. Paths come from environment variables:
+#   NUSCENES_ROOT        folder with samples/, sweeps/ and v1.0-trainval/ (and gts/ for occupancy)
+#   AD_MMDET3D_PYTHON    interpreter with mmdet3d 1.4
+#   AD_MMDET3D_ROOT      MMDetection3D checkout with the BEVFusion and StreamPETR projects
+#   AD_DDM_ROOT          DeepDataMiningLearning checkout
+split: val
+models:
+  # LiDAR only. Published NDS 0.696.
+  bevfusion_lidar:
+    name: mmdet3d
+    python: ${AD_MMDET3D_PYTHON}
+    params:
+      root: ${AD_MMDET3D_ROOT}
+      config: projects/BEVFusion/configs/bevfusion_lidar_voxel0075_second_secfpn_8xb4-cyclic-20e_nus-3d.py
+      checkpoint: modelzoo_mmdetection3d/bevfusion_lidar_voxel0075_second_secfpn_8xb4-cyclic-20e_nus-3d-2628f933.pth
+
+  # LiDAR and six cameras. Published NDS 0.714.
+  bevfusion_fusion:
+    name: mmdet3d
+    python: ${AD_MMDET3D_PYTHON}
+    params:
+      root: ${AD_MMDET3D_ROOT}
+      config: projects/BEVFusion/configs/bevfusion_lidar-cam_voxel0075_second_secfpn_8xb4-cyclic-20e_nus-3d.py
+      checkpoint: modelzoo_mmdetection3d/bevfusion_lidar-cam_voxel0075_second_secfpn_8xb4-cyclic-20e_nus-3d-5239b1af.weightsonly.pth
+
+  # LiDAR and cameras joined by cross-attention, from DeepDataMiningLearning (bevdet).
+  # Reference NDS 0.688.
+  bevfusion_crossattn:
+    name: mmdet3d
+    python: ${AD_MMDET3D_PYTHON}
+    params:
+      root: ${AD_MMDET3D_ROOT}
+      config: work_dirs/mybevfusion7_newv3/mybevfusion7_crossattnaux_paintingv3.py
+      checkpoint: work_dirs/mybevfusion7_newv3/epoch_3.pth
+
+  # Cameras only, with memory over time. Published NDS 0.571.
+  streampetr:
+    name: streampetr
+    python: ${AD_MMDET3D_PYTHON}
+    params:
+      root: ${AD_MMDET3D_ROOT}
+      checkpoint: modelzoo_mmdetection3d/stream_petr_vov_flash_800_bs2_seq_24e.pth
+
+  # Semantic occupancy from cameras, trained on the training scenes only. Reference mIoU 0.262.
+  occupancy_camera:
+    name: occupancy_lss
+    python: ${AD_MMDET3D_PYTHON}
+    params:
+      root: ${AD_DDM_ROOT}
+      checkpoint: DeepDataMiningLearning/ngperception/output/lss_occ_train/lss_occ.pth
+
+  # Cameras and LiDAR. This checkpoint was also trained on validation scenes, so its score here
+  # is too high. Off by default; use it for demonstrations, not for comparisons.
+  occupancy_fusion:
+    enabled: false
+    name: occupancy_lss
+    python: ${AD_MMDET3D_PYTHON}
+    params:
+      root: ${AD_DDM_ROOT}
+      checkpoint: DeepDataMiningLearning/ngperception/output/lss_occ_full_fusion/lss_occ.pth
+      lidar_fusion: true

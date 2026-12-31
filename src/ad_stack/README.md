@@ -232,6 +232,69 @@ has a different vertical field of view, so measure on your own data before trust
    `merge_riders` in `modules/camera.py` and at the images where it fails.
 3. Keep only every fourth LiDAR ring to imitate a 16-beam sensor. How much AP is left?
 
+## High-accuracy surround models
+
+These large pre-trained models use all six cameras, the LiDAR or both. They need a strong GPU and
+libraries that conflict with each other, so each one can run **in its own Python environment**: a
+`python` entry in the YAML starts it as a child process. The rest of the stack does not need to
+know.
+
+| Model in the config | Input | Output |
+|---|---|---|
+| `bevfusion_lidar` | LiDAR | 3D boxes with velocity |
+| `bevfusion_fusion` | LiDAR + 6 cameras | 3D boxes with velocity |
+| `bevfusion_crossattn` | LiDAR + 6 cameras, joined by cross-attention | 3D boxes with velocity |
+| `streampetr` | 6 cameras over time | 3D boxes with velocity |
+| `occupancy_camera` | 6 cameras | semantic occupancy grid |
+| `occupancy_fusion` | LiDAR + 6 cameras | semantic occupancy grid |
+| `alpamayo` | 4 cameras + ego motion | trajectory and an explanation in words |
+
+```bash
+export NUSCENES_ROOT=/path/to/nuscenes            # samples/, sweeps/, v1.0-trainval/, gts/
+export AD_MMDET3D_PYTHON=/path/to/env/bin/python  # mmdet3d 1.4, nuscenes-devkit
+export AD_MMDET3D_ROOT=/path/to/mmdetection3d     # with the BEVFusion and StreamPETR projects
+export AD_DDM_ROOT=/path/to/DeepDataMiningLearning
+
+$AD_MMDET3D_PYTHON -m ad_stack.evaluate_surround config/surround_nuscenes.yaml --scenes 10
+$AD_MMDET3D_PYTHON -m ad_stack.evaluate_surround config/surround_nuscenes.yaml \
+    --scenes 0 --jobs 4 --only bevfusion_fusion streampetr           # full validation split
+sbatch scripts/evaluate_surround.sbatch config/surround_nuscenes.yaml --scenes 0 --jobs 4
+
+# End to end: AD_ALPAMAYO_ROOT and AD_ALPAMAYO_PYTHON as described in config/end_to_end.yaml
+$AD_MMDET3D_PYTHON -m ad_stack.evaluate_surround config/end_to_end.yaml --clips 40
+```
+
+Results on the full nuScenes validation split (6019 frames), with the official metric:
+
+| Model | NDS | mAP | Car AP | Pedestrian AP | Bicycle AP | Published NDS / mAP |
+|---|---|---|---|---|---|---|
+| `bevfusion_lidar` | 0.696 | 0.649 | 0.872 | 0.869 | 0.553 | 0.696 / 0.649 |
+| `bevfusion_fusion` | **0.714** | **0.687** | 0.894 | 0.881 | 0.629 | 0.714 / 0.686 |
+| `bevfusion_crossattn` | 0.690 | 0.643 | 0.873 | 0.859 | 0.532 | - |
+| `streampetr` | 0.571 | 0.482 | 0.664 | 0.544 | 0.485 | 0.571 / 0.482 |
+
+| Model | mIoU | Geometric IoU | Car | Pedestrian | Road |
+|---|---|---|---|---|---|
+| `occupancy_camera` | 0.261 | 0.616 | 0.375 | 0.118 | 0.741 |
+
+| Model | Clips | Mean error | Median | 10th to 90th percentile | After 1 s | After 3 s |
+|---|---|---|---|---|---|---|
+| `alpamayo` | 40 | 2.52 m | 1.54 m | 0.47 to 6.36 m | 0.15 m | 1.89 m |
+
+Things to know:
+
+- **Subsets.** NDS on a few scenes can differ from the full split by several points. Compare models
+  on the same scenes, and quote only full-split numbers.
+- **Data leakage.** `occupancy_fusion` was trained on validation scenes as well, so its score is
+  too high. It is off by default. `occupancy_camera` was trained on training scenes only.
+- **End-to-end errors** are open loop: the model never has to live with its own mistakes. Errors
+  vary a lot between clips, so look at the distribution, not at single clips.
+- **Licences.** The Alpamayo weights and nuScenes are for non-commercial use.
+
+To add a model, register a class with `run(frame) -> dict` under `surround_model`; the fields are
+described in `ad_stack/modules/surround.py`. Any other MMDetection3D 1.x LiDAR or LiDAR-camera
+detector trained on nuScenes only needs a new entry with `name: mmdet3d`.
+
 ## Adding your own algorithm
 
 ```python

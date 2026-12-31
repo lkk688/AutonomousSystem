@@ -25,6 +25,7 @@ setup(
             'evaluate = ad_stack.evaluate:main',
             'evaluate_slam = ad_stack.evaluate_slam:main',
             'evaluate_detection = ad_stack.evaluate_detection:main',
+            'evaluate_surround = ad_stack.evaluate_surround:main',
             'fetch_kitti = ad_stack.fetch_kitti:main',
             'closed_loop_node = ad_stack.ros.closed_loop_node:main',
             'rig_node = ad_stack.ros.rig_node:main',

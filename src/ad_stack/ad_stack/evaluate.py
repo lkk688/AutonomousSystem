@@ -124,11 +124,11 @@ def evaluate(cfg, seeds=1):
     return rows
 
 
-def format_table(rows):
+def format_table(rows, digits=2):
     cells = [list(rows[0])]
     for r in rows:
         cells.append(['-' if isinstance(v, float) and not np.isfinite(v)
-                      else f'{v:.2f}' if isinstance(v, float) else str(v) for v in r.values()])
+                      else f'{v:.{digits}f}' if isinstance(v, float) else str(v) for v in r.values()])
     width = [max(len(c[i]) for c in cells) for i in range(len(cells[0]))]
     lines = ['| ' + ' | '.join(v.ljust(w) for v, w in zip(c, width)) + ' |' for c in cells]
     lines.insert(1, '|' + '|'.join('-' * (w + 2) for w in width) + '|')
