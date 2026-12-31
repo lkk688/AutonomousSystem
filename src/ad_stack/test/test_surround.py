@@ -152,3 +152,18 @@ def test_bev_pool_matches_a_plain_loop():
                 truth[b, k, :, i, j] += f
     out = bev_pool(g, x, torch.zeros(3), torch.ones(3), [3, 5, 2])
     assert torch.allclose(out, truth.reshape(2, 8, 3, 5), atol=1e-5)
+
+
+def test_detectors_in_a_child_process_give_the_same_boxes():
+    rng = np.random.default_rng(0)
+    car = rng.uniform([8, 2, -1.4], [12.2, 3.8, 0], (3000, 3))
+    ground = np.c_[rng.uniform([0, -20], [40, 20], (8000, 2)), np.full(8000, -1.7)]
+    points = np.c_[np.r_[car, ground], np.zeros(11000)].astype(np.float32)
+    here = external.build_detector('detector3d', 'cluster')
+    there = external.build_detector('detector3d', {'name': 'cluster', 'python': sys.executable})
+    try:
+        want = here.detect(points)
+        assert want and there.detect(points) == want
+        assert there.detect(points[:0]) == here.detect(points[:0]) == []
+    finally:
+        there.close()

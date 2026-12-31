@@ -173,7 +173,7 @@ ros2 launch ad_stack detection.launch.py config:=detection_fusion_live.yaml \
 python3 -m ad_stack.nn.train_centerpoint --out runs/centerpoint
 sbatch scripts/train_centerpoint.sbatch
 
-# Export to ONNX, to run without PyTorch
+# Export to ONNX, to run without PyTorch; nn/trt.py turns that into a TensorRT engine
 python3 -m ad_stack.nn.pointpillars pointpillar_7728.pth pointpillars.onnx
 ```
 
@@ -376,6 +376,56 @@ python3 -m ad_stack.evaluate_surround config/surround_cuda.yaml --only resnet50i
 ros2 launch ad_stack surround.launch.py nuscenes:=0 model:=cuda_bevfusion compressed:=false
 ```
 
+### Jetson Orin Nano
+
+Tested on the 8 GB developer kit (Super mode, JetPack 6.2.1), without Docker or root. ROS 2 comes from
+conda and the networks run in the Python of JetPack, in a child process:
+
+```bash
+bash scripts/setup_ros2_conda.sh ~/ros2_jazzy          # needs conda, for example Miniforge
+bash scripts/setup_orin.sh ~/ad_env
+source ~/ros2_jazzy/activate.sh && source ~/ad_env/activate.sh      # in every terminal
+
+# TensorRT engines: export on any computer with PyTorch and onnx, build on the Orin (3 minutes each)
+python3 -m ad_stack.nn.pointpillars centerpoint_kitti_beams.pth centerpoint_beams.onnx
+$AD_TORCH_PYTHON -m ad_stack.nn.trt centerpoint_beams.onnx $MODEL_ROOT/centerpoint_beams.engine --dynamic 100 8000 20000
+ros2 launch ad_stack detection.launch.py config:=detection_orin.yaml kitti:=2011_09_26_drive_0009 reliable:=true
+
+# BEVFusion with LiDAR and six cameras (see the header of the script for protobuf without root)
+PYTHON=$AD_TORCH_PYTHON bash scripts/setup_cuda_bevfusion.sh ~/lidar_ai resnet50int8
+```
+
+500 KITTI frames, 3D AP (car / pedestrian / cyclist). Network time is the median for points inside the image:
+
+| Detector | PyTorch | TensorRT, 16 bit |
+|---|---|---|
+| `pointpillars` | 76.3 / 46.6 / 55.5, 60 ms | 76.2 / 46.6 / 55.4, **14 ms** |
+| `centerpoint` trained with `--beams` | 70.2 / 35.3 / 35.3, 66 ms | 70.2 / 34.9 / 35.4, **16 ms** |
+| the same + camera (`rfdetr` nano, `score`) | - | 70.4 / 39.7 / 45.7 |
+
+| Live on the Orin Nano | Output rate | Delay, median / 95 % |
+|---|---|---|
+| `centerpoint`, full scans at 10 Hz | 9.6 Hz | 141 / 193 ms |
+| the same + camera (`rfdetr` nano in PyTorch) | 5 Hz | 236 / 307 ms |
+| `cuda_bevfusion`, `resnet50int8` | 4 Hz | 309 / 335 ms |
+
+`resnet50int8` reaches 0.630 NDS and 0.525 mAP on the ten scenes above, the same as on the Thor, in
+134 ms per frame. At least 3 GB of the 8 GB stayed free.
+
+Worth knowing:
+
+- Once the network takes 16 ms, the CPU is the bottleneck. Comparing boxes in small groups
+  (`rotated.nms`) and sorting the points once instead of twice took these steps from 85 to 9 ms
+  (400 crowded boxes) and from 33 to 20 ms (full scan), with the same boxes.
+- The GPU saves power: it ran at only 400 to 500 of its 1020 MHz while `centerpoint` was the only
+  load, and one frame took 50 ms, or 63 ms at a steady 10 Hz. With a second program keeping the clock
+  at 918 MHz it took 34 ms. `sudo jetson_clocks` should fix the clock at its maximum; not tested.
+- `NvMapMemAllocInternalTagged ... error 12` while loading a model or building an engine: the GPU got no
+  memory because the file cache fills it, for example after copying a dataset. Free the cache with
+  `sudo sysctl vm.drop_caches=3` and try again. Build engines again too: TensorRT skips faster
+  variants that it has no memory for.
+- Isaac ROS was not tried here. Its releases for JetPack 6 use ROS 2 Humble.
+
 ### BEVFusion on an RTX 5080
 
 ```bash
@@ -428,13 +478,13 @@ Replay of a nuScenes scene with a 20 Hz LiDAR:
 | RTX 5080 | `bevfusion_fusion` | 13 to 15 Hz | 105 / 131 ms |
 | TITAN V | `bevfusion_fusion` | 7 Hz | 183 / 202 ms |
 | TITAN V | `bevfusion_lidar` | 14 to 15 Hz | 99 / 120 ms |
-
 | RTX 5080 | `sparse4dv3` | 20 Hz | 43 / 45 ms |
 | RTX 5080 | `sparsedrive` | 13 Hz | 114 / 136 ms |
 | RTX 5080 | `fshnet` | 8 Hz | 170 / 192 ms |
 | Jetson Thor | `cuda_bevfusion` | 12 Hz | 146 / 175 ms |
 | Jetson Thor | `sparse4dv3`, `image_backend:=isaac` | 7 Hz | 184 / 206 ms |
 | Jetson Thor | `sparsedrive`, `image_backend:=isaac` | 3 Hz | 411 / 465 ms |
+| Jetson Orin Nano | `cuda_bevfusion` | 4 Hz | 309 / 335 ms |
 
 The end-to-end models also publish `/plan` (nav_msgs/Path in `base_link`) and `/scene_markers` (road
 lines and predicted motion). Choose the command with `command:=left`, `right` or `straight`. The

@@ -74,11 +74,15 @@ def _images(frame):
     if 'gpu_images' in frame:
         return np.stack([x.permute(1, 2, 0).cpu().numpy() for x in frame['gpu_images']])
     import io
+    from concurrent.futures import ThreadPoolExecutor
 
     from PIL import Image
+
+    def decode(part):
+        return np.asarray(Image.open(io.BytesIO(part.tobytes())).convert('RGB'))
     parts = np.split(frame['jpeg'], np.cumsum(frame['jpeg_sizes'])[:-1])
-    return np.stack([np.asarray(Image.open(io.BytesIO(p.tobytes())).convert('RGB'))
-                     for p in parts])
+    with ThreadPoolExecutor(len(parts)) as pool:           # Pillow decodes outside Python's lock
+        return np.stack(list(pool.map(decode, parts)))
 
 
 def _reorder(names):

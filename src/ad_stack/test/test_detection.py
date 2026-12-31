@@ -38,6 +38,15 @@ def test_rotated_overlap():
     assert rotated.overlap_matrix(a[:1], b)[0, 2] == 0
 
 
+def test_nms_in_groups_equals_comparing_all_boxes():
+    rng = np.random.default_rng(0)
+    b = np.c_[rng.uniform(0, 25, (400, 2)), rng.uniform(1, 5, (400, 2)), rng.uniform(-4, 4, 400)]
+    s = rng.random(400)
+    want = rotated.nms(b, s, 0.1, group=400).tolist()
+    assert 16 < len(want) < 400
+    assert rotated.nms(b, s, 0.1).tolist() == rotated.nms(b, s, 0.1, group=1).tolist() == want
+
+
 def test_nms_keeps_the_best_box():
     boxes = np.array([[0, 0, 4, 2, 0], [0.3, 0, 4, 2, 0.1], [10, 0, 4, 2, 0]], float)
     assert rotated.nms(boxes, np.array([0.5, 0.9, 0.3]), 0.1).tolist() == [1, 2]

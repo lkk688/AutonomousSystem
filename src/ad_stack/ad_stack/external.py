@@ -5,6 +5,8 @@ a `python` entry therefore runs in a child process with that interpreter:
 
   model: {name: streampetr, python: ${AD_MMDET3D_PYTHON}, params: {...}}
 
+The same entry works for `detector3d` and `camera_detector` in the detection configs.
+
 Frames and results are dicts of NumPy arrays, numbers and strings, sent through pipes as a short
 JSON header followed by the raw array data. Nothing is pickled. The other environment needs only NumPy, SciPy and PyYAML besides the model.
 """
@@ -17,9 +19,11 @@ import struct
 import subprocess
 import sys
 import traceback
+from dataclasses import fields
 
 import numpy as np
 
+from .geometry import Box
 from .registry import build, load_plugins
 
 
@@ -87,7 +91,7 @@ def _pipe():
 class RemoteModel:
     """Same interface as a local model: run(frame) -> dict."""
 
-    def __init__(self, spec, plugins=()):
+    def __init__(self, spec, plugins=(), category='surround_model'):
         # The child gets its own pipes, so that anything it prints cannot corrupt the data.
         to_child, self._out = _pipe()
         self._in, from_child = _pipe()
@@ -101,7 +105,7 @@ class RemoteModel:
         self.process = subprocess.Popen(
             [spec['python'], '-m', 'ad_stack.external', str(to_child), str(from_child),
              json.dumps({'name': spec['name'], 'params': spec.get('params') or {}}),
-             json.dumps(list(plugins or ()))], pass_fds=(to_child, from_child), env=env)
+             json.dumps(list(plugins or ())), category], pass_fds=(to_child, from_child), env=env)
         os.close(to_child)
         os.close(from_child)
         self._out, self._in = os.fdopen(self._out, 'wb'), os.fdopen(self._in, 'rb')
@@ -130,6 +134,38 @@ class RemoteModel:
                 self.process.kill()
 
 
+class RemoteDetector(RemoteModel):
+    """detect(points or image) -> list of Box or Detection2D, computed in the child process."""
+
+    def detect(self, data):
+        return _unpack(self.run({'data': data}))
+
+
+def _pack(items):
+    """A list of equal dataclass objects as one array per field."""
+    if not items:
+        return {}
+    return {'_type': type(items[0]).__name__,
+            **{f.name: np.array([getattr(b, f.name) for b in items]) for f in fields(items[0])}}
+
+
+def _unpack(data):
+    if not data:
+        return []
+    from .modules.camera import Detection2D
+    kind = {'Box': Box, 'Detection2D': Detection2D}[data.pop('_type')]
+    return [kind(**{k: v[i].item() if v.ndim == 1 else v[i] for k, v in data.items()})
+            for i in range(len(next(iter(data.values()))))]
+
+
+def build_detector(category, spec, plugins=()):
+    """Create a detector3d or camera_detector here or, if the spec says so, in a child process."""
+    spec = expand(spec if isinstance(spec, dict) else {'name': spec})
+    if spec.get('python'):
+        return RemoteDetector(spec, plugins, category)
+    return build(category, spec)
+
+
 def build_model(spec, plugins=()):
     """Create a surround model here, or in a child process if the spec names an interpreter."""
     spec = expand(spec if isinstance(spec, dict) else {'name': spec})
@@ -145,8 +181,11 @@ def main():
     data_in, data_out = os.fdopen(int(sys.argv[1]), 'rb'), os.fdopen(int(sys.argv[2]), 'wb')
     try:
         load_plugins(json.loads(sys.argv[4]))
+        from . import modules  # noqa: F401
         from .modules import surround  # noqa: F401
-        model = build('surround_model', json.loads(sys.argv[3]))
+        model = build(sys.argv[5], json.loads(sys.argv[3]))
+        run = (model.run if sys.argv[5] == 'surround_model'
+               else lambda frame: _pack(model.detect(frame['data'])))
     except BaseException:
         send(data_out, {'_error': traceback.format_exc()})
         raise SystemExit(1) from None
@@ -157,7 +196,7 @@ def main():
         except EOFError:
             return
         try:
-            result = model.run(frame)
+            result = run(frame)
         except Exception:
             result = {'_error': traceback.format_exc()}
         send(data_out, result)

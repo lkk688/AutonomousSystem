@@ -14,6 +14,7 @@ import numpy as np
 
 from . import modules  # noqa: F401
 from .evaluate import _name, combinations, format_table, load_config_file
+from .external import build_detector
 from .kitti_eval import CLASSES, LEVELS, average_precision, prepare
 from .kitti_object import KittiObject
 from .registry import build, load_plugins
@@ -32,7 +33,8 @@ def _shard(args):
     def module(category, spec):            # share networks between configurations
         key = (category, repr(spec))
         if key not in built:
-            built[key] = build(category, spec)
+            built[key] = (build(category, spec) if category == 'fusion' else
+                          build_detector(category, spec, cfg.get('plugins')))
         return built[key]
     # Build everything first, so that a typo is reported before the long run.
     stages = [[module(k, c[k]) for k in DEFAULTS] for c in combos]

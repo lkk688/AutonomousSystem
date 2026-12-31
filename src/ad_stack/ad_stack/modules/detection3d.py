@@ -48,7 +48,8 @@ class Cluster:
 
 
 class PillarDetector:
-    """Common part of the learned detectors. weights: .pth runs in PyTorch, .onnx in ONNX Runtime."""
+    """Common part of the learned detectors. The file type of weights selects the runtime: .pth is
+    PyTorch, .onnx is ONNX Runtime, .engine is TensorRT (nn/trt.py makes one)."""
 
     RANGE = np.array([0, -39.68, -3, 69.12, 39.68, 1])
     CELL, NX, NY, MAX_POINTS = 0.16, 432, 496, 32
@@ -60,7 +61,9 @@ class PillarDetector:
         if not os.path.exists(path):
             raise FileNotFoundError(f'{path} not found. Set MODEL_ROOT or give a full path; '
                                     'see "AI perception" in the README for the download.')
-        self.run = self._onnx(path, device) if path.endswith('.onnx') else self._torch(path, device)
+        load = {'.onnx': self._onnx, '.engine': self._tensorrt}.get(os.path.splitext(path)[1],
+                                                                    self._torch)
+        self.run = load(path, device)
         self.th, self.nms = score_threshold, nms_iou
 
     @staticmethod
@@ -92,26 +95,46 @@ class PillarDetector:
             raise RuntimeError(f'ONNX Runtime cannot use {device}; see its log above')
         return lambda pillars, index: session.run(None, {'pillars': pillars, 'index': index})
 
+    @staticmethod
+    def _tensorrt(path, device):
+        """An engine only works on the kind of GPU and the TensorRT version that built it."""
+        from ..nn.trt import Engine
+        engine = Engine(path)
+        limit = engine.max_shape('pillars')[0]
+        return lambda pillars, index: engine.run(pillars=pillars[:limit], index=index[:limit])
+
     def pillars(self, points):
         """Group points into vertical columns: ([V, 32, 10] features, [V] cell index)."""
         lo, hi = self.RANGE[:3], self.RANGE[3:]
-        p = points[((points[:, :3] >= lo) & (points[:, :3] < hi)).all(1)].astype(np.float32)
-        ij = np.floor((p[:, :2] - lo[:2]) / self.CELL).astype(np.int64)
-        ij = np.minimum(ij, [self.NX - 1, self.NY - 1])
-        cell, group = np.unique(ij[:, 1] * self.NX + ij[:, 0], return_inverse=True)
-        order = np.argsort(group, kind='stable')
-        p, group = p[order], group[order]
-        rank = np.arange(len(p)) - np.searchsorted(group, group)      # position in the pillar
+        x, y, h = points[:, 0], points[:, 1], points[:, 2]
+        p = points[np.flatnonzero((x >= lo[0]) & (x < hi[0]) & (y >= lo[1]) & (y < hi[1])
+                                  & (h >= lo[2]) & (h < hi[2])), :4].astype(np.float32)
+        col = np.minimum((np.subtract(p[:, 0], lo[0], dtype=float) / self.CELL).astype(np.int32),
+                         self.NX - 1)
+        row = np.minimum((np.subtract(p[:, 1], lo[1], dtype=float) / self.CELL).astype(np.int32),
+                         self.NY - 1)
+        cell = row * self.NX + col
+        order = np.argsort(cell, kind='stable')
+        cell = cell[order]
+        first = np.flatnonzero(np.diff(cell, prepend=-1))             # where each pillar starts
+        count = np.diff(first, append=len(cell))
+        group = np.repeat(np.arange(len(first)), count)
+        rank = np.arange(len(cell)) - first[group]                    # position in the pillar
         keep = rank < self.MAX_POINTS
-        p, group, rank = p[keep], group[keep], rank[keep]
-        count = np.maximum(np.bincount(group, minlength=len(cell)), 1)
-        mean = np.stack([np.bincount(group, p[:, k], len(cell)) for k in range(3)], 1)
-        mean /= count[:, None]
+        p, group, rank, cell = p[order[keep]], group[keep], rank[keep], cell[first].astype(np.int64)
+        count = np.minimum(count, self.MAX_POINTS)
+        out = np.zeros((len(cell), self.MAX_POINTS, 10), np.float32)
+        if not len(cell):
+            return out, cell
+        total = np.add.reduceat(p[:, :3].astype(float), np.cumsum(count) - count)
         centre = np.stack([(cell % self.NX + 0.5) * self.CELL + lo[0],
                            (cell // self.NX + 0.5) * self.CELL + lo[1],
                            np.full(len(cell), -1.0)], 1)
-        out = np.zeros((len(cell), self.MAX_POINTS, 10), np.float32)
-        out[group, rank] = np.c_[p[:, :4], p[:, :3] - mean[group], p[:, :3] - centre[group]]
+        feature = np.empty((len(p), 10), np.float32)
+        feature[:, :4] = p
+        feature[:, 4:7] = p[:, :3] - (total / count[:, None])[group]
+        feature[:, 7:] = p[:, :3] - centre[group]
+        out.reshape(-1, 10)[group * self.MAX_POINTS + rank] = feature
         return out, cell
 
     def detect(self, points):

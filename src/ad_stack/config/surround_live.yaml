@@ -55,5 +55,6 @@ models:
   # LiDAR and cameras with TensorRT, see scripts/setup_cuda_bevfusion.sh
   cuda_bevfusion:
     name: cuda_bevfusion
+    python: ${AD_TORCH_PYTHON:-}
     params: {root: "${AD_CUDA_BEVFUSION}", variant: resnet50int8}
 tracker: {name: kalman, params: {gate: 2.5}}

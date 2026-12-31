@@ -1,17 +1,24 @@
 #!/bin/bash
 # Compile CUDA-BEVFusion from NVIDIA's Lidar_AI_Solution and build its TensorRT engines.
 #   bash setup_cuda_bevfusion.sh <folder> [variant ...]      variants: resnet50int8 resnet50 swint
-# Tested in docker/Dockerfile.thor on a Jetson Thor (JetPack 7.1); one variant takes about 5 to 10
-# minutes. For another machine set the variables below; TensorRT needs its headers and trtexec.
+# Tested in docker/Dockerfile.thor on a Jetson Thor (JetPack 7.1), and on a Jetson Orin Nano (JetPack
+# 6.2) without Docker. For another machine set the variables below; TensorRT needs its headers and
+# trtexec. Needs protobuf-compiler and libprotobuf-dev. Without root, unpack those packages with
+# apt-get download and dpkg -x (also libprotobuf23 and libprotoc23) into a folder and set PROTOBUF_PREFIX=<folder>/usr.
 # NVIDIA's sparse convolution library exists for CUDA 11.4, 12.8 and 13.0, from sm_80 on.
 # The models come from the download link in NVIDIA's README; set MODEL_ZIP to use a local copy.
 set -euo pipefail
 DIR=$(realpath -m "${1:?folder}"); shift
 VARIANTS=${*:-resnet50int8}
-: "${CUDA_HOME:=/usr/local/cuda}" "${SPCONV_CUDA_VERSION:=13.0}" "${PYTHON:=python3}"
+: "${CUDA_HOME:=/usr/local/cuda}" "${PYTHON:=python3}" "${PROTOBUF_PREFIX:=/usr}"
+case $("$CUDA_HOME/bin/nvcc" --version) in
+  *"release 11."*) : "${SPCONV_CUDA_VERSION:=11.4}" ;;
+  *"release 12."*) : "${SPCONV_CUDA_VERSION:=12.8}" ;;
+  *) : "${SPCONV_CUDA_VERSION:=13.0}" ;;
+esac
 ARCH=$(uname -m)
 : "${TensorRT_Lib:=/usr/lib/$ARCH-linux-gnu}" "${TensorRT_Inc:=/usr/include/$ARCH-linux-gnu}"
-: "${TRTEXEC:=$(command -v trtexec || echo /opt/tensorrt/bin/trtexec)}"
+: "${TRTEXEC:=$(command -v trtexec || ls /opt/tensorrt/bin/trtexec /usr/src/tensorrt/bin/trtexec 2> /dev/null | head -1)}"
 export CUDA_HOME SPCONV_CUDA_VERSION TensorRT_Lib TensorRT_Inc USE_Python=ON
 export CUDA_Lib=$CUDA_HOME/lib64 CUDA_Inc=$CUDA_HOME/include PATH=$CUDA_HOME/bin:$PATH
 export Python_Inc=$($PYTHON -c "import sysconfig; print(sysconfig.get_path('include'))")
@@ -39,8 +46,10 @@ fi
 export CUDASM=${CUDASM:-$(bash -c '. tool/cudasm.sh; echo $cudasm')}
 sed -i 's/code=compute_/code=sm_/' CMakeLists.txt
 sed -i "s#\.\./dependencies/pybind11/include#$($PYTHON -c 'import pybind11; print(pybind11.get_include())')#" CMakeLists.txt
+sed -i "s#^protoc=.*#protoc=$PROTOBUF_PREFIX/bin/protoc#" src/onnx/make_pb.sh
+export LD_LIBRARY_PATH=$PROTOBUF_PREFIX/lib/$ARCH-linux-gnu:${LD_LIBRARY_PATH:-}
 bash src/onnx/make_pb.sh > /dev/null
-cmake -B build -S . > /dev/null && make -C build -j"$(nproc)" pybev 2>&1 | grep -E "error|Built target" || true
+cmake -B build -S . -DCMAKE_PREFIX_PATH="$PROTOBUF_PREFIX" > /dev/null && make -C build -j"$(nproc)" pybev 2>&1 | grep -E "error|cannot find|undefined|Built target" || true
 cp "../$SPCONV" build/ && ls build/libpybev.so
 
 engine() {                                                 # variant, network, precision, inputs, outputs

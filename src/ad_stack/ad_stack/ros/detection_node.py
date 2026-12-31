@@ -19,6 +19,7 @@ from visualization_msgs.msg import MarkerArray
 from .. import modules, se3  # noqa: F401  (modules registers the built-in algorithms)
 from ..evaluate import load_config_file
 from ..evaluate_detection import DEFAULTS
+from ..external import build_detector
 from ..geometry import wrap
 from ..registry import build, load_plugins
 from .convert import detections_msg, marker_msg, stamp_seconds, transform_matrix
@@ -54,8 +55,8 @@ class DetectionNode(Node):
         cfg = load_config_file(self.declare_parameter('config', 'detection_live.yaml').value)
         load_plugins(cfg.get('plugins'))
         c = {**DEFAULTS, **(cfg.get('detection') or {})}
-        self.lidar = build('detector3d', c['detector3d'])
-        self.camera = build('camera_detector', c['camera_detector'])
+        self.lidar = build_detector('detector3d', c['detector3d'], cfg.get('plugins'))
+        self.camera = build_detector('camera_detector', c['camera_detector'], cfg.get('plugins'))
         self.fusion = build('fusion', c['fusion'])
         self.tracker = build('tracker', cfg.get('tracker', 'kalman'))
         height = self.declare_parameter('sensor_height', KITTI_HEIGHT).value
@@ -103,7 +104,8 @@ class DetectionNode(Node):
         inten = arr['intensity'].astype(float).ravel() * self.scale if has_i else np.zeros(len(xyz))
         if inten.max() > 1.5:
             self.warn_once('Intensity exceeds 1: set intensity_scale (0.0039 for 0..255)')
-        boxes = self.lidar.detect(np.c_[se3.apply(self.to_car, xyz), inten])
+        points = np.c_[se3.apply(self.to_car, xyz), inten].astype(np.float32)
+        boxes = self.lidar.detect(points)
         # Back into the sensor frame, where the camera calibration and TF apply.
         back = se3.inv(self.to_car)
         for b in boxes:
