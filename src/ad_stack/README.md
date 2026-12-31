@@ -285,6 +285,10 @@ Things to know:
 
 - **Subsets.** NDS on a few scenes can differ from the full split by several points. Compare models
   on the same scenes, and quote only full-split numbers.
+- **LiDAR history in MMDetection3D 1.4.** Its `LoadPointsFromMultiSweeps` applies the translation
+  between sweeps in the wrong frame when it reads version 2 info files. The shift is centimetres
+  and grows as the vehicle turns. This package computes the alignment itself. Putting the error
+  back on purpose lowers `bevfusion_lidar` from 0.696 / 0.649 to 0.692 / 0.644 (NDS / mAP).
 - **Data leakage.** `occupancy_fusion` was trained on validation scenes as well, so its score is
   too high. It is off by default. `occupancy_camera` was trained on training scenes only.
 - **End-to-end errors** are open loop: the model never has to live with its own mistakes. Errors
