@@ -45,6 +45,16 @@ def test_remote_model_round_trip_and_errors(plugin):
     assert model.process.poll() == 0
 
 
+def test_libraries_of_the_parent_do_not_reach_the_child(plugin, tmp_path, monkeypatch):
+    wrong = tmp_path / 'lib' / 'site-packages'
+    wrong.mkdir(parents=True)
+    (wrong / 'numpy.py').write_text('raise ImportError("numpy for another Python")')
+    monkeypatch.setenv('PYTHONPATH', f'{wrong}/:{tmp_path}')
+    model = external.build_model({'name': 'toy', 'python': sys.executable}, plugin)
+    assert model.run({'points': np.ones((2, 5)), 'scene': 'ok'})['n'] == 2
+    model.close()
+
+
 def test_remote_model_reports_a_failed_start(plugin):
     with pytest.raises(RuntimeError, match='Bad params'):
         external.build_model({'name': 'toy', 'python': sys.executable, 'params': {'x': 1}}, plugin)
@@ -89,3 +99,56 @@ def test_occupancy_voxels_use_the_newest_sweep():
     v = OccupancyLss.voxels(OccupancyLss, {'points': pts, 'sweep_sizes': np.array([2, 1]), 'lidar_to_ego': np.eye(4)})
     assert v.shape == (3, 200, 200, 16) and v[0].sum() == 1
     assert v[1].max() == pytest.approx(np.log(3)) and v[0, 100, 100, 2] == 1
+
+
+def test_messages_keep_types_and_shapes(tmp_path):
+    data = {'empty': np.zeros((0, 3), np.float32), 'flip': np.arange(6).reshape(2, 3)[:, ::-1],
+            'text': 'h\u00e9llo', 'none': '', 'number': 2.5, 'flag': True, 'names': np.array(['a', 'bcd'])}
+    with open(tmp_path / 'm', 'wb') as f:
+        external.send(f, data)
+        with pytest.raises(TypeError):
+            external.send(f, {'x': np.array([None])})
+    with open(tmp_path / 'm', 'rb') as f:
+        out = external.receive(f)
+        with pytest.raises(EOFError):
+            external.receive(f)
+    assert list(out) == list(data)
+    for k, v in data.items():
+        assert np.array_equal(out[k], v) and np.asarray(out[k]).dtype == np.asarray(v).dtype
+    out['flip'][0, 0] = 9                                  # received arrays can be modified
+
+
+def test_voxel_means_match_a_plain_loop():
+    torch = pytest.importorskip('torch')
+    from ad_stack.nn.bev_ops import voxel_means
+    points = np.random.default_rng(1).uniform(-1.3, 1.3, (3000, 5)).astype(np.float32)
+    for limit in (1000, 40):
+        cells = {}
+        for p in points:
+            c = tuple(np.floor((p[:3] + 1) / np.float32(0.4)).astype(int))
+            if min(c) < 0 or max(c) >= 5 or (c not in cells and len(cells) >= limit):
+                continue
+            cells.setdefault(c, []).append(p)
+        mean, coords, count = voxel_means(torch.tensor(points), [-1.0] * 3, [0.4] * 3, [5] * 3,
+                                          10, limit)
+        assert len(coords) == len(cells) == min(limit, 125)
+        for m, c, n in zip(mean.numpy(), coords.tolist(), count.tolist()):
+            first = cells[tuple(c)][:10]
+            assert n == len(first)
+            assert np.allclose(m, np.mean(first, 0), atol=1e-5)
+    assert len(voxel_means(torch.zeros(0, 5), [0] * 3, [1] * 3, [5] * 3, 10, 9)[0]) == 0
+
+
+def test_bev_pool_matches_a_plain_loop():
+    torch = pytest.importorskip('torch')
+    from ad_stack.nn.bev_ops import bev_pool
+    g = torch.rand(2, 3, 50, 3, generator=torch.manual_seed(0)) * 6 - 1
+    x = torch.rand(2, 3, 50, 4)
+    truth = torch.zeros(2, 2, 4, 3, 5)                     # batch, z, channel, x, y
+    for b in range(2):
+        for p, f in zip(g[b].view(-1, 3), x[b].view(-1, 4)):
+            i, j, k = (int(v) for v in p)
+            if i < 3 and j < 5 and k < 2:
+                truth[b, k, :, i, j] += f
+    out = bev_pool(g, x, torch.zeros(3), torch.ones(3), [3, 5, 2])
+    assert torch.allclose(out, truth.reshape(2, 8, 3, 5), atol=1e-5)

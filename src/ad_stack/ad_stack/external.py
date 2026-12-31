@@ -5,12 +5,13 @@ a `python` entry therefore runs in a child process with that interpreter:
 
   model: {name: streampetr, python: ${AD_MMDET3D_PYTHON}, params: {...}}
 
-Frames and results are dicts of NumPy arrays, numbers and strings, sent through pipes as .npz data
-without pickling. The other environment needs only NumPy, SciPy and PyYAML besides the model.
+Frames and results are dicts of NumPy arrays, numbers and strings, sent through pipes as a short
+JSON header followed by the raw array data. Nothing is pickled. The other environment needs only NumPy, SciPy and PyYAML besides the model.
 """
-import io
+import fcntl
 import json
 import os
+import signal
 import struct
 import subprocess
 import sys
@@ -36,21 +37,48 @@ def expand(value):
 
 
 def send(stream, data):
-    buf = io.BytesIO()
-    np.savez(buf, **{k: np.asarray(v) for k, v in data.items()})
-    body = buf.getbuffer()
-    stream.write(struct.pack('<Q', len(body)))
-    stream.write(body)
+    arrays = [(k, np.ascontiguousarray(v).reshape(np.shape(v))) for k, v in data.items()]
+    for k, a in arrays:
+        if a.dtype.hasobject:
+            raise TypeError(f'"{k}" is not an array of numbers or a string')
+    head = json.dumps([(k, a.dtype.str, a.shape) for k, a in arrays]).encode()
+    stream.write(struct.pack('<Q', len(head)) + head)
+    for _, a in arrays:
+        if a.nbytes:
+            stream.write(a.reshape(-1).view(np.uint8))
     stream.flush()
 
 
+def _fill(stream, size):
+    data = bytearray(size)
+    view, n = memoryview(data), 0
+    while n < size:
+        got = stream.readinto(view[n:])
+        if not got:
+            raise EOFError
+        n += got
+    return data
+
+
 def receive(stream):
-    head = stream.read(8)
-    if len(head) < 8:
-        raise EOFError
-    size = struct.unpack('<Q', head)[0]
-    with np.load(io.BytesIO(stream.read(size)), allow_pickle=False) as z:
-        return {k: z[k].item() if z[k].ndim == 0 else z[k] for k in z.files}
+    out = {}
+    size = struct.unpack('<Q', _fill(stream, 8))[0]
+    for key, dtype, shape in json.loads(bytes(_fill(stream, size))):
+        dtype = np.dtype(dtype)
+        n = int(np.prod(shape, dtype=np.int64)) * dtype.itemsize
+        a = np.frombuffer(_fill(stream, n), dtype).reshape(shape)
+        out[key] = a.item() if a.ndim == 0 else a
+    return out
+
+
+def _pipe():
+    """A pipe with a 1 MB buffer: images arrive in fewer pieces."""
+    ends = os.pipe()
+    try:
+        fcntl.fcntl(ends[1], getattr(fcntl, 'F_SETPIPE_SZ', 1031), 1 << 20)
+    except OSError:
+        pass                                               # the default size also works
+    return ends
 
 
 class RemoteModel:
@@ -58,11 +86,14 @@ class RemoteModel:
 
     def __init__(self, spec, plugins=()):
         # The child gets its own pipes, so that anything it prints cannot corrupt the data.
-        to_child, self._out = os.pipe()
-        self._in, from_child = os.pipe()
+        to_child, self._out = _pipe()
+        self._in, from_child = _pipe()
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        env = {**os.environ, 'PYTHONPATH': os.pathsep.join(
-            [root] + [p for p in os.environ.get('PYTHONPATH', '').split(os.pathsep) if p])}
+        # ROS puts its own libraries on PYTHONPATH. They belong to another Python version, so only
+        # other folders, such as those with plugins, are passed on.
+        path = [p for p in os.environ.get('PYTHONPATH', '').split(os.pathsep)
+                if p and os.path.basename(p.rstrip('/')) not in ('site-packages', 'dist-packages')]
+        env = {**os.environ, 'PYTHONPATH': os.pathsep.join([root] + path)}
         self.name = spec['name']
         self.process = subprocess.Popen(
             [spec['python'], '-m', 'ad_stack.external', str(to_child), str(from_child),
@@ -107,6 +138,7 @@ def build_model(spec, plugins=()):
 
 
 def main():
+    signal.signal(signal.SIGINT, signal.SIG_IGN)           # Ctrl-C: the parent closes the pipe
     data_in, data_out = os.fdopen(int(sys.argv[1]), 'rb'), os.fdopen(int(sys.argv[2]), 'wb')
     try:
         load_plugins(json.loads(sys.argv[4]))

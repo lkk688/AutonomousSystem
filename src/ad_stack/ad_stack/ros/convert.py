@@ -10,7 +10,9 @@ from visualization_msgs.msg import Marker, MarkerArray
 
 from .. import se3
 
-COLORS = {'Car': (0.1, 0.8, 0.3), 'Pedestrian': (0.95, 0.3, 0.2), 'Cyclist': (0.2, 0.5, 1.0)}
+COLORS = {'Car': (0.1, 0.8, 0.3), 'Pedestrian': (0.95, 0.3, 0.2), 'Cyclist': (0.2, 0.5, 1.0),
+          'car': (0.1, 0.8, 0.3), 'pedestrian': (0.95, 0.3, 0.2), 'bicycle': (0.2, 0.5, 1.0),
+          'motorcycle': (0.2, 0.5, 1.0), 'truck': (0.9, 0.7, 0.1), 'bus': (0.9, 0.7, 0.1)}
 
 
 def quaternion(yaw):
@@ -65,6 +67,11 @@ def fill_transform(transform, T):
 
 def transform_matrix(transform):
     q, t = transform.rotation, transform.translation
+    return se3.make(Rotation.from_quat([q.x, q.y, q.z, q.w]).as_matrix(), [t.x, t.y, t.z])
+
+
+def pose_matrix(pose):
+    q, t = pose.orientation, pose.position
     return se3.make(Rotation.from_quat([q.x, q.y, q.z, q.w]).as_matrix(), [t.x, t.y, t.z])
 
 

@@ -22,7 +22,7 @@ models:
     params:
       root: ${AD_MMDET3D_ROOT}
       config: projects/BEVFusion/configs/bevfusion_lidar-cam_voxel0075_second_secfpn_8xb4-cyclic-20e_nus-3d.py
-      checkpoint: modelzoo_mmdetection3d/bevfusion_lidar-cam_voxel0075_second_secfpn_8xb4-cyclic-20e_nus-3d-5239b1af.weightsonly.pth
+      checkpoint: modelzoo_mmdetection3d/bevfusion_lidar-cam_voxel0075_second_secfpn_8xb4-cyclic-20e_nus-3d-5239b1af.pth
 
   # LiDAR and cameras joined by cross-attention, from DeepDataMiningLearning (bevdet).
   # Reference NDS 0.688.

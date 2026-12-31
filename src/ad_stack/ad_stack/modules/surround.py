@@ -6,6 +6,7 @@ frame (made by nuscenes_data.NuScenesFrames, or from live sensors):
   points         [N, 5]  x, y, z, intensity 0..255, age in seconds; LiDAR frame
   sweep_sizes    points per sweep; the current one comes first, then up to ten older ones
   images         [6, H, W, 3]  RGB, in the order of CAMERAS
+  jpeg, jpeg_sizes   instead of images: six JPEG files one after the other, and their sizes
   intrinsics     [6, 3, 3]
   cam_to_lidar   [6, 4, 4]  includes the vehicle motion between the two exposures
   cam_to_ego, lidar_to_ego, ego_to_global   calibration and pose
@@ -56,6 +57,18 @@ def _load_mmengine(path):
         return torch.load(path, map_location='cpu', weights_only=True)
 
 
+def _images(frame):
+    """The six images as RGB arrays, also when the frame holds JPEG files."""
+    if 'images' in frame:
+        return frame['images']
+    import io
+
+    from PIL import Image
+    parts = np.split(frame['jpeg'], np.cumsum(frame['jpeg_sizes'])[:-1])
+    return np.stack([np.asarray(Image.open(io.BytesIO(p.tobytes())).convert('RGB'))
+                     for p in parts])
+
+
 def _reorder(names):
     """Map a model's own class order to CLASSES."""
     return np.array([CLASSES.index(n) for n in names])
@@ -63,12 +76,18 @@ def _reorder(names):
 
 @register('surround_model', 'mmdet3d')
 class Mmdet3d:
-    """Any MMDetection3D 1.x detector for LiDAR, or LiDAR and cameras, such as BEVFusion."""
+    """Any MMDetection3D 1.x detector for LiDAR, or LiDAR and cameras, such as BEVFusion.
+
+    fast: replace slow steps of BEVFusion by faster ones with the same results.
+    half: run the image backbone in 16-bit floating point; results change slightly.
+    gpu_images: decode and scale the images on the GPU instead of the CPU; pixels differ slightly.
+    """
 
     LOADERS = ('LoadPointsFromFile', 'LoadPointsFromMultiSweeps', 'LoadMultiViewImageFromFiles',
                'BEVLoadMultiViewImageFromFiles', 'LoadAnnotations3D')
 
-    def __init__(self, root, config, checkpoint, device='cuda'):
+    def __init__(self, root, config, checkpoint, device='cuda', fast=True, half=False,
+                 gpu_images=False):
         _enter(root)
         import torch
         from mmengine.config import Config
@@ -76,7 +95,8 @@ class Mmdet3d:
         from mmengine.registry import init_default_scope
         from mmdet3d.registry import MODELS
         from mmdet3d.structures import LiDARInstance3DBoxes, LiDARPoints
-        self.torch, self.collate = torch, pseudo_collate
+        from ..nn import bev_ops
+        self.torch, self.collate, self.bev_ops = torch, pseudo_collate, bev_ops
         self.Points, self.Boxes = LiDARPoints, LiDARInstance3DBoxes
         cfg = Config.fromfile(config)
         init_default_scope('mmdet3d')
@@ -95,23 +115,86 @@ class Mmdet3d:
         self.sweeps = 1 + sum(history)
         self.pipeline = Compose([t for t in pipeline if t.type not in self.LOADERS])
         self.order = _reorder(cfg.class_names)
+        self.device, self.aug = device, None
+        if gpu_images and self.camera:
+            steps = self.pipeline.transforms
+            self.aug = next(s for s in steps if type(s).__name__ == 'ImageAug3D')
+            self.pipeline.transforms = [s for s in steps if s is not self.aug]
+        if fast:
+            self._speed_up()
+        if half and getattr(self.model, 'img_backbone', None) is not None:
+            net = self.model.img_backbone
+            net.forward = torch.autocast('cuda', torch.float16)(net.forward)
+
+    def _speed_up(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        torch, net, bev_ops = self.torch, self.model, self.bev_ops
+        layer = getattr(net, 'pts_voxel_layer', None)
+        if (hasattr(net, 'voxelize') and getattr(net, 'voxelize_reduce', False)
+                and getattr(layer, 'max_num_points', -1) > 0):
+            low, grid = list(layer.point_cloud_range[:3]), layer.grid_size.tolist()
+
+            def voxelize(points):
+                out = [bev_ops.voxel_means(p, low, list(layer.voxel_size), grid,
+                                           layer.max_num_points, layer.max_voxels[1])
+                       for p in points]
+                coords = [torch.nn.functional.pad(o[1], (1, 0), value=k)
+                          for k, o in enumerate(out)]
+                return torch.cat([o[0] for o in out]), torch.cat(coords), torch.cat(
+                    [o[2] for o in out])
+            net.voxelize = voxelize
+        view = getattr(net, 'view_transform', None)
+        if all(hasattr(view, a) for a in ('bev_pool', 'dx', 'bx', 'nx')):
+            cells = view.nx.tolist()
+            view.bev_pool = lambda geometry, x: bev_ops.bev_pool(
+                geometry, x, view.bx - view.dx / 2, view.dx, cells)
+        # Scale the six images in parallel; Pillow releases the interpreter lock.
+        pool = ThreadPoolExecutor(6)
+
+        def parallel(step):
+            def run(data):
+                parts = list(pool.map(lambda x: step({**data, 'img': [x]}), data['img']))
+                merged = {k: [p[k][0] for p in parts] for k in ('img', 'img_aug_matrix')}
+                return {**data, **merged}
+            return run
+        self.pipeline.transforms = [parallel(s) if type(s).__name__ == 'ImageAug3D' else s
+                                    for s in self.pipeline.transforms]
+
+    def _gpu_images(self, frame):
+        if 'images' in frame:
+            x = self.torch.from_numpy(np.ascontiguousarray(frame['images']))
+            return x.to(self.device).permute(0, 3, 1, 2)
+        return self.bev_ops.decode_jpegs(frame['jpeg'], frame['jpeg_sizes'], self.device)
 
     def run(self, frame):
         points = np.array(frame['points'][:frame['sweep_sizes'][:self.sweeps].sum()], np.float32)
         data = {'points': self.Points(self.torch.from_numpy(points), points_dim=5),
                 'box_type_3d': self.Boxes, 'box_mode_3d': 0, 'sample_idx': 0}
+        gpu = None
         if self.camera:
-            n = len(frame['images'])
+            if self.aug is not None:
+                gpu = self._gpu_images(frame)
+                shape = tuple(gpu.shape[-2:])
+                gpu, T = self.bev_ops.scale_images(gpu, float(np.mean(self.aug.resize_lim)),
+                                                   self.aug.final_dim)
+                data['img_aug_matrix'] = [T] * len(gpu)
+            else:
+                images = _images(frame)
+                shape, data['img'] = images.shape[1:3], list(images)
+            n = len(frame['intrinsics'])
             K = np.tile(np.eye(4, dtype=np.float32), (n, 1, 1))
             K[:, :3, :3] = frame['intrinsics']
             to_cam = np.linalg.inv(frame['cam_to_lidar']).astype(np.float32)
-            shape = frame['images'].shape[1:3]
-            data.update(img=[x.astype(np.float32) for x in frame['images']], cam2img=K,
+            data.update(cam2img=K,
                         ori_cam2img=K.copy(), lidar2cam=to_cam, lidar2img=K @ to_cam,
                         cam2lidar=frame['cam_to_lidar'].astype(np.float64), img_shape=shape,
                         ori_shape=shape, pad_shape=shape, scale_factor=1.0, num_views=n)
+        batch = self.collate([self.pipeline(data)])
+        if gpu is not None:
+            batch['inputs']['img'] = [gpu]
         with self.torch.inference_mode():
-            pred = self.model.test_step(self.collate([self.pipeline(data)]))[0].pred_instances_3d
+            pred = self.model.test_step(batch)[0].pred_instances_3d
         b = pred.bboxes_3d
         boxes = self.torch.cat([b.gravity_center, b.dims, b.tensor[:, 6:9]], 1).cpu().numpy()
         return {'boxes': boxes, 'scores': pred.scores_3d.cpu().numpy(),
@@ -145,8 +228,9 @@ class StreamPetr:
         if frame['scene'] != self.scene:
             self.model.reset()
             self.scene = frame['scene']
-        img, ida = self.prepare([x[..., ::-1].copy() for x in frame['images']])
-        n = len(frame['images'])
+        images = _images(frame)
+        img, ida = self.prepare([x[..., ::-1].copy() for x in images])
+        n = len(images)
         K = np.tile(np.eye(4), (n, 1, 1))
         K[:, :3, :3] = np.asarray(ida, np.float64) @ frame['intrinsics']
         E = np.linalg.inv(frame['cam_to_lidar'])
@@ -208,8 +292,9 @@ class OccupancyLss:
     def run(self, frame):
         from PIL import Image
         H, W = self.model.image_hw
-        h, w = frame['images'].shape[1:3]
-        img = np.stack([np.asarray(Image.fromarray(x).resize((W, H))) for x in frame['images']])
+        images = _images(frame)
+        h, w = images.shape[1:3]
+        img = np.stack([np.asarray(Image.fromarray(x).resize((W, H))) for x in images])
         img = ((img / 255.0 - self.MEAN) / self.STD).transpose(0, 3, 1, 2)
         K = np.diag([W / w, H / h, 1.0]) @ frame['intrinsics']
         pose = frame['cam_to_ego']

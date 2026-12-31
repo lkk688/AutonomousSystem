@@ -56,8 +56,8 @@ def build_index(nusc, scenes):
 class NuScenesFrames:
     """Loads frames described by build_index()."""
 
-    def __init__(self, root, index):
-        self.root, self.index = root, index
+    def __init__(self, root, index, jpeg=False):
+        self.root, self.index, self.jpeg = root, index, jpeg   # jpeg: leave decoding to the model
 
     def __len__(self):
         return len(self.index)
@@ -83,9 +83,15 @@ class NuScenesFrames:
         if not r['sweeps']:
             clouds += [now[far]] * SWEEPS
         files, K, to_ego, to_lidar, times = zip(*r['cameras'])
-        images = [np.asarray(Image.open(os.path.join(self.root, f)).convert('RGB')) for f in files]
-        return {'points': np.concatenate(clouds), 'sweep_sizes': np.array([len(c) for c in clouds]),
-                'images': np.stack(images), 'intrinsics': np.stack(K),
+        files = [os.path.join(self.root, f) for f in files]
+        if self.jpeg:
+            raw = [np.fromfile(f, np.uint8) for f in files]
+            images = {'jpeg': np.concatenate(raw), 'jpeg_sizes': np.array([len(x) for x in raw])}
+        else:
+            images = {'images': np.stack([np.asarray(Image.open(f).convert('RGB')) for f in files])}
+        return {**images,
+                'points': np.concatenate(clouds), 'sweep_sizes': np.array([len(c) for c in clouds]),
+                'intrinsics': np.stack(K),
                 'cam_to_ego': np.stack(to_ego), 'cam_to_lidar': np.stack(to_lidar),
                 'cam_time': np.array(times), 'time': r['time'], 'scene': r['scene'],
                 'token': r['token'], 'lidar_to_ego': r['lidar_to_ego'],

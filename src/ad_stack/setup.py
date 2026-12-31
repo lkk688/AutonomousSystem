@@ -32,6 +32,8 @@ setup(
             'slam_node = ad_stack.ros.slam_node:main',
             'detection_node = ad_stack.ros.detection_node:main',
             'kitti_player = ad_stack.ros.kitti_player:main',
+            'surround_node = ad_stack.ros.surround_node:main',
+            'nuscenes_player = ad_stack.ros.nuscenes_player:main',
             'lidar_node = ad_stack.ros.lidar_node:main',
         ],
     },

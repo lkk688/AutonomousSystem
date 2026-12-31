@@ -35,7 +35,7 @@ def _run_scenes(args):
     """Run all models on some scenes, frame by frame in temporal order."""
     cfg, root, index, first = args
     from .nuscenes_data import NuScenesFrames, OccupancyMetric, global_boxes, load_occupancy
-    data = NuScenesFrames(root, index)
+    data = NuScenesFrames(root, index, cfg.get('jpeg', False))
     models = {k: build_model(v, cfg.get('plugins')) for k, v in cfg['models'].items()}
     boxes, occ, ms = {k: {} for k in models}, {}, {k: [] for k in models}
     t0 = time.time()

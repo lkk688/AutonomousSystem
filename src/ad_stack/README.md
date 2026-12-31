@@ -251,7 +251,7 @@ know.
 
 ```bash
 export NUSCENES_ROOT=/path/to/nuscenes            # samples/, sweeps/, v1.0-trainval/, gts/
-export AD_MMDET3D_PYTHON=/path/to/env/bin/python  # mmdet3d 1.4, nuscenes-devkit
+export AD_MMDET3D_PYTHON=/path/to/env/bin/python  # mmdet3d 1.4, nuscenes-devkit; see below
 export AD_MMDET3D_ROOT=/path/to/mmdetection3d     # with the BEVFusion and StreamPETR projects
 export AD_DDM_ROOT=/path/to/DeepDataMiningLearning
 
@@ -294,6 +294,73 @@ Things to know:
 - **End-to-end errors** are open loop: the model never has to live with its own mistakes. Errors
   vary a lot between clips, so look at the distribution, not at single clips.
 - **Licences.** The Alpamayo weights and nuScenes are for non-commercial use.
+
+### BEVFusion on an RTX 5080
+
+```bash
+bash scripts/setup_mmdet3d.sh ~/bevfusion     # no root needed; compiles for the GPU of this machine
+```
+
+The script needs a CUDA toolkit with the same version as PyTorch (13.0 by default) and prints the
+two variables to set. It covers the BEVFusion models that are published with MMDetection3D.
+
+Time per frame on an RTX 5080, from raw images and points to boxes (median of 40 frames):
+
+| Model | Original steps | `fast: true` (default) | `fast` and `half: true` | The same in a child process |
+|---|---|---|---|---|
+| `bevfusion_lidar` | 86 ms | 22 ms | - | 36 ms |
+| `bevfusion_fusion` | 182 ms | 83 ms | 74 ms | 84 ms |
+
+`fast` replaces three steps that were slower than the networks, without changing the result:
+voxelization (64 to 0.6 ms), image scaling (52 to 24 ms) and the pooling of image features into the
+bird's-eye view (part of the view transform, 20 to 15 ms). `half` runs the image backbone in
+16-bit floating point. On ten scenes (399 frames), all variants and the H100 agree to three
+decimals: 0.623 / 0.517 (NDS / mAP) for `bevfusion_fusion`, 0.613 / 0.488 for `bevfusion_lidar`.
+Peak GPU memory is about 2 GB. These times leave out reading files, decoding JPEG images and
+collecting the ten earlier sweeps; the live node below includes the last two.
+
+### Live node
+
+`surround_node` runs these detectors on live LiDAR, six cameras and odometry:
+
+```bash
+# ROS 2 without root or Docker, also on Ubuntu 22.04 (skip this if ROS 2 is installed)
+bash scripts/setup_ros2_conda.sh ~/ros2_jazzy && source ~/ros2_jazzy/activate.sh
+
+export NUSCENES_ROOT=... AD_MMDET3D_PYTHON=... AD_MMDET3D_ROOT=...
+ros2 launch ad_stack surround.launch.py nuscenes:=0                          # replay scene 0
+ros2 launch ad_stack surround.launch.py nuscenes:=0 model:=bevfusion_lidar
+ros2 launch ad_stack surround.launch.py points:=/lidar_points compressed:=false   # own sensors
+```
+
+| Topic | Type |
+|---|---|
+| `/points` | PointCloud2 with x, y, z and intensity 0..255 (else set `intensity_scale`) |
+| `/odom` | Odometry of `base_link`, at 20 Hz or more |
+| `/cam_front/compressed`, `/cam_front/camera_info`, and five more | JPEG CompressedImage, CameraInfo |
+| `/tf_static` | mounting poses of the LiDAR and cameras on `base_link` |
+
+Replay of a nuScenes scene with a 20 Hz LiDAR:
+
+| GPU | Model | Output rate | Delay after the cloud, median / 95 % |
+|---|---|---|---|
+| RTX 5080 | `bevfusion_fusion` | 13 to 15 Hz | 105 / 131 ms |
+| TITAN V | `bevfusion_fusion` | 7 Hz | 183 / 202 ms |
+| TITAN V | `bevfusion_lidar` | 14 to 15 Hz | 99 / 120 ms |
+
+The published boxes score the same as the offline evaluation: mAP 0.644 for both, on 35 key frames.
+
+What made it fast and steady, worth discussing in class:
+
+- **Leave images compressed until they reach the GPU.** With `gpu_images: true` the model process
+  decodes and scales the JPEG files on the GPU. Per frame, CPU time fell from 368 ms (original
+  steps) to about 145 ms, without a change in NDS on ten scenes (0.623).
+- **Skip, do not queue.** The node always takes the newest cloud that has its pose and images. A slow
+  model lowers the rate, but the delay stays bounded.
+- **Poses are best effort, clouds are reliable.** With reliable poses, one lost message held back all
+  later ones for up to 1.1 s. With best-effort clouds, only 1 to 3 of 20 clouds per second arrived.
+- **Separate the Python environments.** ROS puts its libraries on `PYTHONPATH`; the model process
+  must not see them (`external.py`).
 
 To add a model, register a class with `run(frame) -> dict` under `surround_model`; the fields are
 described in `ad_stack/modules/surround.py`. Any other MMDetection3D 1.x LiDAR or LiDAR-camera

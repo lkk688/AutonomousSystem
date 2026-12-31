@@ -1,0 +1,22 @@
+# Live surround perception (surround_node). Choose with `use` or the launch argument model:=...
+# AD_MMDET3D_PYTHON and AD_MMDET3D_ROOT are printed by scripts/setup_mmdet3d.sh.
+use: bevfusion_fusion
+models:
+  bevfusion_lidar:
+    cameras: false
+    name: mmdet3d
+    python: ${AD_MMDET3D_PYTHON}
+    params:
+      root: ${AD_MMDET3D_ROOT}
+      config: projects/BEVFusion/configs/bevfusion_lidar_voxel0075_second_secfpn_8xb4-cyclic-20e_nus-3d.py
+      checkpoint: modelzoo_mmdetection3d/bevfusion_lidar_voxel0075_second_secfpn_8xb4-cyclic-20e_nus-3d-2628f933.pth
+  bevfusion_fusion:
+    name: mmdet3d
+    python: ${AD_MMDET3D_PYTHON}
+    params:
+      root: ${AD_MMDET3D_ROOT}
+      config: projects/BEVFusion/configs/bevfusion_lidar-cam_voxel0075_second_secfpn_8xb4-cyclic-20e_nus-3d.py
+      checkpoint: modelzoo_mmdetection3d/bevfusion_lidar-cam_voxel0075_second_secfpn_8xb4-cyclic-20e_nus-3d-5239b1af.pth
+      half: true
+      gpu_images: true
+tracker: {name: kalman, params: {gate: 2.5}}
