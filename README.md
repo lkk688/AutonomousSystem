@@ -111,7 +111,7 @@ terminal2$ ros2 multicast send
 Clone this repo:
 ```bash
 git clone --recurse-submodules https://github.com/lkk688/AutonomousSystem.git
-cd myROS2
+cd AutonomousSystem
 rosdep install -i --from-path src --rosdistro humble -y
 colcon build --symlink-install
 ```
