@@ -8,6 +8,7 @@ import signal
 import subprocess
 import time
 
+import numpy as np
 import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -168,14 +169,11 @@ def test_fused_localization_follows_a_simulated_drive(tmp_path):
         listener.hear('odom', Odometry, lambda m: rows.append((seconds(m), m.pose.pose.position)))
         assert listener.wait(lambda: len(rows) > 400, 60), run.output()[-3000:]
         text = run.output()
-    # The origin is the first GNSS position, so compare the way from a common moment.
+    # The origin is the first GNSS position, so look at how the difference changes. The two do not come at the same
+    # times: interpolate.
     times = sorted(truth)
-    pairs = []
-    for t, p in rows[100:]:
-        k = min(range(len(times)), key=lambda i: abs(times[i] - t))
-        if abs(times[k] - t) < 0.004:
-            q = truth[times[k]]
-            pairs.append((p.x - q.x, p.y - q.y))
+    pairs = [tuple(getattr(p, c) - float(np.interp(t, times, [getattr(truth[s], c) for s in times])) for c in 'xy')
+             for t, p in rows[100:] if times[0] < t < times[-1]]
     assert len(pairs) > 50
     assert max(max(c) - min(c) for c in zip(*pairs)) < 0.8
     assert not problems(text), '\n'.join(problems(text))
