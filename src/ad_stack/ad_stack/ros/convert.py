@@ -191,6 +191,15 @@ def strip(header, ns, number, points, color, width, z=0.0, alpha=1.0, dashed=Fal
     return m
 
 
+
+def road_markers(ref, header, lane=3.5):
+    """Two lanes: the one that the route follows, and the one to its left."""
+    s = np.arange(0, ref.length, 2.0)
+    return MarkerArray(markers=[
+        strip(header, 'road', i, ref.to_xy(s, np.full(len(s), d)), (0.75, 0.75, 0.75), 0.12,
+              dashed=d == lane / 2) for i, d in enumerate((-lane / 2, lane / 2, 1.5 * lane))])
+
+
 def planner_markers(candidates, chosen, objects, header, horizon=5.0):
     """What the planner considered: every candidate path with its cost (red: it hits something),
     and where it expects the objects to go."""
@@ -210,8 +219,8 @@ def planner_markers(candidates, chosen, objects, header, horizon=5.0):
         out.markers.append(text)
     for i, o in enumerate(objects):
         if np.hypot(o.vx, o.vy) > 0.5:
-            t = np.linspace(0, horizon, 11)[:, None]
-            out.markers.append(strip(header, 'prediction', i, [o.x, o.y] + t * [o.vx, o.vy],
+            x, y = o.motion(np.linspace(0, horizon, 11))[:2]
+            out.markers.append(strip(header, 'prediction', i, np.c_[x, y],
                                      (1.0, 0.8, 0.1), 0.2, 0.3, dashed=True))
     return out
 

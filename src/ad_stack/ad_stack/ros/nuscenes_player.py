@@ -49,6 +49,19 @@ def load_scene(root, scene, version='v1.0-trainval'):
     return chosen['name'], sorted(events, key=lambda e: e['time'])
 
 
+def driven_route(poses, step=0.5, beyond=40.0):
+    """The way that the recorded car took, as [N, 2] points `step` metres apart, then straight on."""
+    xy = [poses[0][:2, 3]]
+    for p in poses[1:]:
+        if np.linalg.norm(p[:2, 3] - xy[-1]) > 1.0:        # standing still adds nothing
+            xy.append(p[:2, 3])
+    ahead = poses[-1][:2, 0] if len(xy) < 2 else xy[-1] - xy[-2]
+    xy = np.vstack([*xy, xy[-1] + ahead / np.linalg.norm(ahead) * beyond])
+    s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(xy, axis=0), axis=1))]
+    at = np.arange(0, s[-1], step)
+    return np.c_[np.interp(at, s, xy[:, 0]), np.interp(at, s, xy[:, 1])]
+
+
 class NuScenesPlayer(Node):
 
     def __init__(self):
@@ -83,11 +96,36 @@ class NuScenesPlayer(Node):
         self.static_tf.sendTransform(fixed)
         count = {n: sum(e['name'] == n for e in self.events) for n in sorted(seen)}
         self.get_logger().info(f'{name}: {count}')
+        self.add_speeds()
+        if self.declare_parameter('route', False).value:   # for planning_node, in stack.launch.py
+            from ad_msgs.msg import Route
+
+            from .frames import LATCHED, points_msg
+            route = Route(speed_limit=max(5.0, max(e['speed'][0] for e in self.events)),
+                          points=points_msg(driven_route([e['pose'] for e in self.events])))
+            route.header.frame_id, route.header.stamp = 'odom', self.get_clock().now().to_msg()
+            self.route_msg, self.route_pub = route, self.create_publisher(Route, 'route', LATCHED)
+        else:
+            self.route_msg = None
         threading.Thread(target=self.play, daemon=True).start()
+
+    def add_speeds(self):
+        """Speed and turning rate of every event, from the poses about 0.2 s around it."""
+        times = np.array([e['time'] for e in self.events]) * 1e-9
+        for i, e in enumerate(self.events):
+            a, b = np.searchsorted(times, [times[i] - 0.1, times[i] + 0.1])
+            b = min(b, len(times) - 1)
+            A, B, dt = self.events[a]['pose'], self.events[b]['pose'], times[b] - times[a]
+            turn = A[:3, :3].T @ B[:3, :3]
+            e['speed'] = (0.0, 0.0) if dt < 0.02 else (
+                float((B[:3, 3] - A[:3, 3]) @ e['pose'][:3, 0] / dt),
+                float(np.arctan2(turn[1, 0], turn[0, 0]) / dt))
 
     def play(self):
         first = self.events[0]['time']
         while rclpy.ok():
+            if self.route_msg is not None:
+                self.route_pub.publish(self.route_msg)     # again for every loop: a new start
             start, base = time.monotonic(), self.get_clock().now().nanoseconds
             for e in self.events:
                 body = self.load(e)                        # read ahead of the due time
@@ -118,6 +156,7 @@ class NuScenesPlayer(Node):
         odom = Odometry(child_frame_id='base_link')
         odom.header = Header(stamp=stamp, frame_id='odom')
         fill_pose(odom.pose.pose, e['pose'])
+        odom.twist.twist.linear.x, odom.twist.twist.angular.z = e['speed']
         self.odom_pub.publish(odom)
         tf = TransformStamped(header=odom.header, child_frame_id='base_link')
         fill_transform(tf.transform, e['pose'])

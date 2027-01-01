@@ -5,7 +5,7 @@ per stage, and `evaluate` runs any combination in closed loop and prints a table
 
 ```
 simulated or real sensors -> localization -> ground removal -> clustering -> tracking
-                          -> path planning -> speed planning -> lateral + longitudinal control
+                          -> prediction -> path planning -> speed planning -> lateral + longitudinal control
 ```
 
 > `ad_stack` drives only its built-in simulator. It publishes no commands to a real vehicle.
@@ -14,7 +14,7 @@ simulated or real sensors -> localization -> ground removal -> clustering -> tra
 
 ```bash
 rosdep install -i --from-path src/ad_stack -y
-colcon build --symlink-install --packages-select ad_stack && . install/setup.bash
+colcon build --symlink-install --packages-up-to ad_stack && . install/setup.bash
 
 ros2 run ad_stack evaluate --list                      # available algorithms
 ros2 run ad_stack evaluate compare_lateral.yaml        # compare steering controllers
@@ -42,6 +42,7 @@ also works without ROS from this directory.
 | `ground_removal` | `height_threshold`, `ransac` |
 | `clustering` | `euclidean`, `grid` |
 | `tracker` | `none`, `kalman` with `association: nearest` or `hungarian` |
+| `prediction` | `constant_velocity`, `lane_follow` |
 | `path_planner` | `lane_follow`, `lattice` |
 | `speed_planner` | `cruise`, `idm`, `st_dp` |
 | `lateral` | `pid`, `pure_pursuit`, `stanley`, `lqr`, `mpc` |
@@ -86,6 +87,7 @@ Add `rviz:=true` to any launch file. It opens RViz with a layout from `rviz/`:
 | `closed_loop` | road, true and tracked objects, all candidate paths with their cost, predictions, ST graph | `scenario:=pedestrian` |
 | `lidar` | cloud and clustered objects | `kitti:=2011_09_26_drive_0009 points:=/points` |
 | `detection` | cloud, 3D boxes, the same boxes in the camera image | `kitti:=2011_09_26_drive_0009 reliable:=true` |
+| `stack` | the same as `closed_loop`, from separate nodes | `scenario:=pedestrian` |
 | `surround` | cloud, 3D boxes, road lines, predicted motion, plan, boxes in six images | `nuscenes:=0` |
 | `lanes` | lane lines and the middle of the lane, in 3D and in the image | `nuscenes:=0` |
 | `slam` | map, current scan, driven path | `kitti:=2011_09_30_drive_0027 points:=/points reliable:=true` |
@@ -119,6 +121,69 @@ For a Jetson without a screen, run RViz on another computer in the same network 
 3. Set `localization: dead_reckoning` in `full_stack.yaml`. Which metric fails first?
 4. Run `parked_car` with `--seeds 20`. In some runs the car stops behind the obstacle and
    cannot get out. Find out why and improve `lattice`.
+
+## The stack as separate nodes
+
+`closed_loop` computes everything in one process, step by step. On a car each task is a node of its own, with
+real delays, and any of them can fail:
+
+```bash
+ros2 launch ad_stack stack.launch.py scenario:=pedestrian rviz:=true
+```
+
+```
+sim_node --ego_sensors--> localization_node --odom---------------+------------------+
+         --points-------> lidar_node --objects--> tracking_node --tracks--> planning_node --plan--> control_node
+         --route-------------------------------------------------^
+         <--control_command-------------------------------------------------------------------------+
+```
+
+- All nodes read the same YAML file as `evaluate`, so an algorithm is chosen in one place.
+- `tracking_node` takes `objects` from any perception node and the motion of the car, and tracks in a fixed
+  frame: parked cars stand still. Its messages are in the package `ad_msgs`.
+- Each stage watches the one before it: without tracks for 0.5 s the plan is to stop, without a plan
+  `control_node` brakes, and without commands the simulated car brakes by itself. Try it: stop a node
+  while it runs, for example `pkill -f lidar_node`.
+- At the end of a run the simulator prints `RESULT`, to compare with `evaluate`.
+
+| `full_stack.yaml` | One process: time, smallest gap | Separate nodes |
+|---|---|---|
+| `curvy_road` | 16.6 s, - | 16.6 s, - |
+| `parked_car` | 18.8 s, 1.02 m | 18.6 s, 0.94 m |
+| `pedestrian` | 13.6 s, 1.16 m | 13.6 s, 1.43 m |
+| `lead_brakes` | 20 s, 1.71 m | 20 s, 1.51 m |
+
+**On recordings (shadow mode).** The recorded car does not obey; the stack shows what it would do. The route
+is the way that the car really took.
+
+```bash
+ros2 launch ad_stack stack.launch.py source:=nuscenes scene:=0 perception:=surround model:=sparsedrive rviz:=true
+```
+
+One nuScenes scene, medians over 10 s:
+
+| Perception | Objects | Steering against the human driver | Acceleration | Cloud to plan |
+|---|---|---|---|---|
+| `surround`, `sparsedrive`, RTX 5080 | 12 | 0.8 degrees apart | 1.0 m/s² | 133 ms |
+| `lidar` (clustering), CPU | 98 | 5.9 degrees apart | -7.1 m/s²: brakes all the time | 184 ms |
+
+Clustering takes every bush for an object, which does not matter in the simulator.
+
+With `source:=none` the nodes wait for real sensors: `ego_sensors`, `initialpose`, `route` and a cloud. No node
+here passes `control_command` to a vehicle.
+
+**Prediction.** `evaluate compare_prediction.yaml`: in a curve, constant velocity predicts that oncoming cars
+leave their lane and hit ours, so the car brakes with 7 m/s² for nothing. `lane_follow` lets them
+follow the road, and the car does not brake at all.
+
+Exercises:
+
+1. Plot `debug/lateral_error` while you add `time.sleep(0.2)` to `on_tracks` in `planning_node`. From which delay
+   on does the car swing?
+2. `control_node` uses the newest position but an older plan. Predict the position by the delay of the
+   actuators before steering. Does `track_rms_m` improve?
+3. `lane_follow` still treats a pedestrian on the kerb as standing. Write a prediction that assumes the
+   worst, and measure how much slower the car gets.
 
 ## LiDAR odometry, SLAM and map localization
 

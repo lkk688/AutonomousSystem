@@ -21,11 +21,8 @@ from ..modules.control import tracking_error
 from ..pipeline import Pipeline
 from ..simulator import Simulator
 from .convert import (detections_msg, image_msg, marker_msg, path_msg, planner_markers, quaternion,
-                      strip, tf_broadcaster)
+                      road_markers, tf_broadcaster)
 from .debug import Monitor
-
-
-LANE = 3.5                                                 # width of the lanes in the picture
 
 
 class ClosedLoopNode(Node):
@@ -106,10 +103,7 @@ class ClosedLoopNode(Node):
         sim, pipe, ego = self.sim, self.pipe, out['ego']
         self.truth_pub.publish(marker_msg(sim.boxes(), world, z=0.8, color=(1.0, 1.0, 1.0), alpha=0.25,
                                           ns='truth', notes=False))
-        s = np.arange(0, sim.ref.length, 2.0)
-        self.road_pub.publish(MarkerArray(markers=[
-            strip(world, 'road', i, sim.ref.to_xy(s, np.full(len(s), d)), (0.75, 0.75, 0.75), 0.12,
-                  dashed=d == LANE / 2) for i, d in enumerate((-LANE / 2, LANE / 2, 1.5 * LANE))]))
+        self.road_pub.publish(road_markers(sim.ref, world))
         path_planner = pipe.path_planner
         self.planner_pub.publish(planner_markers(
             getattr(path_planner, 'candidates', ()), getattr(path_planner, 'last', None),

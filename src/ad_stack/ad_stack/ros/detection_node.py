@@ -59,7 +59,9 @@ class DetectionNode(Node):
         self.lidar = build_detector('detector3d', c['detector3d'], cfg.get('plugins'))
         self.camera = build_detector('camera_detector', c['camera_detector'], cfg.get('plugins'))
         self.fusion = build('fusion', c['fusion'])
-        self.tracker = build('tracker', cfg.get('tracker', 'kalman'))
+        # Off when tracking_node follows: it knows the motion of the car and tracks in a fixed frame.
+        track = self.declare_parameter('tracker', True).value
+        self.tracker = build('tracker', cfg.get('tracker', 'kalman') if track else 'none')
         height = self.declare_parameter('sensor_height', KITTI_HEIGHT).value
         yaw = self.declare_parameter('yaw', 0.0).value                # degrees, sensor -> car
         self.scale = self.declare_parameter('intensity_scale', 1.0).value

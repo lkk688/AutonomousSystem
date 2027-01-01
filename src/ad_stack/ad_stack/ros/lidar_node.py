@@ -35,7 +35,9 @@ class LidarNode(Node):
         load_plugins(cfg.get('plugins'))
         stack = {**DEFAULT_STACK, **(cfg.get('stack') or {})}
         self.detector = LidarDetector(stack)
-        self.tracker = build('tracker', stack['tracker'])
+        # Off when tracking_node follows: it knows the motion of the car and tracks in a fixed frame.
+        track = self.declare_parameter('tracker', True).value
+        self.tracker = build('tracker', stack['tracker'] if track else 'none')
         self.last = None
         self.det_pub = self.create_publisher(Detection3DArray, 'objects', 10)
         self.marker_pub = self.create_publisher(MarkerArray, 'objects_markers', 10)

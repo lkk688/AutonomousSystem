@@ -1,4 +1,4 @@
-"""Connects the configured modules: localization -> perception -> planning -> control."""
+"""Connects the configured modules: localization -> perception -> prediction -> planning -> control."""
 import time
 from collections import defaultdict
 from dataclasses import replace
@@ -16,6 +16,7 @@ DEFAULT_STACK = {
     'ground_removal': 'ransac',
     'clustering': 'grid',
     'tracker': 'kalman',
+    'prediction': 'constant_velocity',
     'path_planner': 'lattice',
     'speed_planner': 'st_dp',
     'lateral': 'lqr',
@@ -44,8 +45,8 @@ class Pipeline:
             raise ValueError("perception must be 'lidar' or 'oracle'")
         self.ref, self.target_speed = ref, target_speed
         self.detector = LidarDetector(stack) if stack['perception'] == 'lidar' else None
-        for name in ('localization', 'tracker', 'path_planner', 'speed_planner', 'lateral',
-                     'longitudinal'):
+        for name in ('localization', 'tracker', 'prediction', 'path_planner', 'speed_planner',
+                     'lateral', 'longitudinal'):
             setattr(self, name, build(name, stack[name]))
         self.localization.reset(initial_state)
         self.runtime = defaultdict(list)                  # stage -> list of milliseconds
@@ -64,6 +65,7 @@ class Pipeline:
     def step(self, dt, meas, points, truth):
         ego = self._timed('localization', self.localization.step, dt, meas)
         objects = self._timed('perception', self._perceive, ego, points, truth, dt)
+        objects = self._timed('prediction', self.prediction.predict, objects, self.ref)
         path = self._timed('path', self.path_planner.plan, ego, self.ref, objects)
         acc, speed = self._timed('speed', self.speed_planner.plan, ego, path, objects,
                                  self.target_speed)

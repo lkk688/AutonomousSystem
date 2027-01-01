@@ -159,7 +159,8 @@ def _pack(items):
                 'size': np.array([len(i.points) for i in items]),
                 'score': np.array([i.score for i in items], float)}
     return {'_type': type(items[0]).__name__,
-            **{f.name: np.array([getattr(b, f.name) for b in items]) for f in fields(items[0])}}
+            **{f.name: np.array([getattr(b, f.name) for b in items]) for f in fields(items[0])
+               if f.name != 'future'}}                     # detectors do not predict
 
 
 def _unpack(data):

@@ -7,6 +7,7 @@
   <maintainer email="kaikai.liu@sjsu.edu">Kaikai Liu</maintainer>
   <license>MIT</license>
 
+  <exec_depend>ad_msgs</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>python3-opencv</exec_depend>
   <exec_depend>python3-scipy</exec_depend>

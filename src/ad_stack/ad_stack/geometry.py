@@ -1,5 +1,5 @@
 """Shared data types and geometry. Units: metres, seconds, radians."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -10,6 +10,7 @@ REAR = 1.22          # rear axle -> rear bumper
 WIDTH = 2.15         # including mirrors
 MAX_STEER = 0.52     # at the front wheels
 LIDAR_HEIGHT = 1.8
+FUTURE_STEP = 0.5    # seconds between the points of a predicted path
 
 
 def wrap(a):
@@ -45,6 +46,22 @@ class Box:
     z: float = 0.0            # height of the centre
     label: str = 'unknown'
     score: float = 1.0
+    future: np.ndarray = field(default=None, compare=False, repr=False)   # see modules/prediction.py
+
+    def motion(self, t):
+        """Predicted x, y, vx, vy, yaw at the times t (seconds from now)."""
+        t = np.asarray(t, float)
+        if self.future is None:
+            one = np.ones_like(t)
+            return (self.x + self.vx * t, self.y + self.vy * t, self.vx * one, self.vy * one,
+                    self.yaw * one)
+        times = np.arange(len(self.future)) * FUTURE_STEP
+        v = np.gradient(self.future, FUTURE_STEP, axis=0)
+        turn = np.unwrap(np.arctan2(v[:, 1], v[:, 0]))
+        x, y, vx, vy = (np.interp(t, times, a) for a in (*self.future.T, *v.T))
+        beyond = np.maximum(t - times[-1], 0)              # later: straight on
+        return (x + vx * beyond, y + vy * beyond, vx, vy,
+                self.yaw + np.interp(t, times, turn) - turn[0])
 
     def corners(self):
         a, b = self.length / 2, self.width / 2

@@ -2,7 +2,7 @@
 
 path_planner:  plan(ego, ref, objects) -> Path starting near the ego vehicle
 speed_planner: plan(ego, path, objects, target_speed) -> (acceleration, speed setpoint)
-Objects are Box in the world frame, predicted with constant velocity.
+Objects are Box in the world frame; Box.motion tells where they are predicted to be.
 
 To show how a decision was made, a path planner may keep `candidates` and a speed planner `graph`;
 closed_loop_node draws them if they exist.
@@ -57,6 +57,7 @@ class Lattice:
         full = float(np.clip(3.0 * ego.v, 10.0, 40.0))   # length of a new manoeuvre
         t = np.arange(0, self.horizon, 0.5) / max(ego.v, 3.0)
 
+        moving = self._in_road_frame(ref, t, objects)
         best, options = None, []
         for d1 in self.offsets:
             L = max(self.end - s0, full / 2) if on_plan and d1 == self.last else full
@@ -71,10 +72,9 @@ class Lattice:
             cost = (self.w_offset * d1 ** 2 + self.w_change * (d1 - self.last) ** 2
                     + self.w_smooth * float((curv ** 2).mean()))
             # The extra comfort margin keeps the choice stable when perception jitters.
-            if self._first_conflict(ref, s0 + ds, d, t, objects,
-                                    self.margin + self.comfort) is not None:
+            if self._first_conflict(s0 + ds, d, moving, self.margin + self.comfort) is not None:
                 cost += self.w_comfort
-            hit = self._first_conflict(ref, s0 + ds, d, t, objects, self.margin)
+            hit = self._first_conflict(s0 + ds, d, moving, self.margin)
             if hit is not None:
                 cost += 1000.0 / (1.0 + ds[hit] / 10.0)   # prefer conflicts further away
             options.append((float(d1), float(cost), hit is not None, d))
@@ -98,17 +98,31 @@ class Lattice:
         return Path(ref.to_xy(s[inside], d[inside]))
 
     @staticmethod
-    def _first_conflict(ref, s, d, t, objects, margin):
-        first = None
+    def _in_road_frame(ref, t, objects):
+        """Station and offset of every object over the times t, and its half length and width."""
+        out = []
         for o in objects:
             so, do = ref.project(o.x, o.y)
             yaw = ref.at(so)[2]
             vs = o.vx * np.cos(yaw) + o.vy * np.sin(yaw)
             vd = -o.vx * np.sin(yaw) + o.vy * np.cos(yaw)
-            half_l, half_w = half_extents(o, yaw)
-            rel = so + vs * t - s
+            half = half_extents(o, yaw)
+            so, do = so + vs * t, do + vd * t
+            if o.future is not None:
+                when = np.linspace(0, t[-1], 13)
+                x, y = o.motion(when)[:2]
+                so, do = (np.interp(t, when, a)
+                          for a in zip(*(ref.project(*p) for p in zip(x, y))))
+            out.append((so, do, *half))
+        return out
+
+    @staticmethod
+    def _first_conflict(s, d, moving, margin):
+        first = None
+        for so, do, half_l, half_w in moving:
+            rel = so - s
             hit = ((rel > -REAR - half_l - 1.0) & (rel < FRONT + half_l + 1.0)
-                   & (np.abs(do + vd * t - d) < half_w + WIDTH / 2 + margin))
+                   & (np.abs(do - d) < half_w + WIDTH / 2 + margin))
             if hit.any():
                 i = int(hit.argmax())
                 first = i if first is None else min(first, i)
@@ -127,14 +141,14 @@ def blocked_intervals(ego, path, objects, times, margin, slack=0.0):
     """
     s0, _ = path.project(ego.x, ego.y)
     for o in objects:
-        for k, t in enumerate(times):
-            so, do = path.project(o.x + o.vx * t, o.y + o.vy * t)
+        for k, (x, y, vx, vy, heading) in enumerate(zip(*o.motion(times))):
+            so, do = path.project(x, y)
             if so <= 0 or so >= path.length:
                 continue
             yaw = path.at(so)[2]
-            half_l, half_w = half_extents(o, yaw)
-            v_lon = o.vx * np.cos(yaw) + o.vy * np.sin(yaw)
-            v_lat = -o.vx * np.sin(yaw) + o.vy * np.cos(yaw)
+            half_l, half_w = half_extents(o, yaw - heading + o.yaw)
+            v_lon = vx * np.cos(yaw) + vy * np.sin(yaw)
+            v_lat = -vx * np.sin(yaw) + vy * np.cos(yaw)
             half_l, half_w = half_l + abs(v_lon) * slack, half_w + abs(v_lat) * slack
             if abs(do) < half_w + WIDTH / 2 + margin and so + half_l > s0 - REAR:
                 yield (k, so - half_l - FRONT - s0, so + half_l + REAR - s0, v_lon)
@@ -210,10 +224,13 @@ class StDp:
         for k in range(self.nt):
             new = np.full_like(cost, np.inf)
             new_first = np.zeros_like(first)
+            live = np.isfinite(cost).any(0)               # speeds that can be reached by now
             for dv in self.steps:
                 accel = dv * self.DV / self.DT
                 for v in range(max(0, -dv), min(self.nv, self.nv - dv)):
                     v2 = v + dv
+                    if not live[v] or speed_cost[v2] == np.inf:
+                        continue
                     shift = v + v2                        # (v + v2) / 2 * DT in station cells
                     c = (cost[:self.ns - shift, v] + self.w_accel * accel ** 2 * self.DT
                          + speed_cost[v2] + penalty[k, shift:])
