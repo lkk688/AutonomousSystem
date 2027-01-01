@@ -32,6 +32,7 @@ from ..registry import build, load_plugins
 from ..surround_input import FrameBuilder
 from .convert import (detections_msg, line_markers, marker_msg, plan_msg, pose_matrix,
                       stamp_seconds, transform_matrix)
+from .debug import Monitor
 from .image_sources import image_source
 
 
@@ -87,7 +88,7 @@ class SurroundNode(Node):
                                     merge=lidar)
         self.lidar_frame, self.ready = None, threading.Condition()
         self.received, self.done, self.waiting = 0, 0.0, None
-        self.log = deque(maxlen=200)
+        self.log, self.monitor = deque(maxlen=200), Monitor(self)
 
         def qos(depth):
             return QoSProfile(depth=depth, reliability=ReliabilityPolicy.RELIABLE if reliable
@@ -208,6 +209,7 @@ class SurroundNode(Node):
         self.waiting = None
         self.log.append((time.monotonic(), (t1 - t0) * 1e3, (t2 - t1) * 1e3, age * 1e3, len(boxes),
                          len(frame['sweep_sizes'])))
+        self.monitor.add(delay_ms=age * 1e3, model_ms=(t2 - t1) * 1e3, objects=len(boxes))
 
     def report(self):
         now, rows = time.monotonic(), [r for r in self.log if r[0] > time.monotonic() - 5]

@@ -3,6 +3,9 @@
 path_planner:  plan(ego, ref, objects) -> Path starting near the ego vehicle
 speed_planner: plan(ego, path, objects, target_speed) -> (acceleration, speed setpoint)
 Objects are Box in the world frame, predicted with constant velocity.
+
+To show how a decision was made, a path planner may keep `candidates` and a speed planner `graph`;
+closed_loop_node draws them if they exist.
 """
 import numpy as np
 
@@ -32,6 +35,7 @@ class Lattice:
         self.last = 0.0           # lateral offset chosen in the previous cycle
         self.end = 0.0            # station where that manoeuvre finishes
         self.prev = None          # (s, d) samples of the previous plan
+        self.candidates = []      # of the last cycle: (offset, cost, collides, points [N, 2])
 
     def plan(self, ego, ref, objects):
         s0, d0 = ref.project(ego.x, ego.y)
@@ -53,7 +57,7 @@ class Lattice:
         full = float(np.clip(3.0 * ego.v, 10.0, 40.0))   # length of a new manoeuvre
         t = np.arange(0, self.horizon, 0.5) / max(ego.v, 3.0)
 
-        best = None
+        best, options = None, []
         for d1 in self.offsets:
             L = max(self.end - s0, full / 2) if on_plan and d1 == self.last else full
             # Quintic with d, d', d'' fixed at both ends (d' = d'' = 0 at the far end).
@@ -73,11 +77,14 @@ class Lattice:
             hit = self._first_conflict(ref, s0 + ds, d, t, objects, self.margin)
             if hit is not None:
                 cost += 1000.0 / (1.0 + ds[hit] / 10.0)   # prefer conflicts further away
+            options.append((float(d1), float(cost), hit is not None, d))
             if best is None or cost < best[0]:
                 best = (cost, d1, d, L)
         _, self.last, d, L = best
         self.end = s0 + L
         s = s0 + ds
+        self.candidates = [(d1, cost, hit, ref.to_xy(s, lat)[s <= ref.length])
+                           for d1, cost, hit, lat in options]
         # Keep a short tail behind the rear axle so projections stay well defined.
         back = np.arange(-4.0, 0, 0.5)
         tail = d0 + slope * back
@@ -179,6 +186,8 @@ class StDp:
         self.standoff, self.margin = standoff, margin
         self.w_speed, self.w_accel, self.w_near = w_speed, w_accel, w_near
         self.steps = np.arange(-7, 3)                     # DV / DT = 1, so -7 .. +2 m/s^2
+        self.keep_graph = False           # True: remember the graph of the last cycle, to draw it
+        self.graph = None
 
     def plan(self, ego, path, objects, target_speed):
         times = np.arange(1, self.nt + 1) * self.DT
@@ -197,6 +206,7 @@ class StDp:
         cost = np.full((self.ns, self.nv), np.inf)
         first = np.zeros((self.ns, self.nv), int)         # first step of the best plan so far
         cost[0, min(int(round(ego.v / self.DV)), self.nv - 1)] = 0.0
+        came = np.zeros((self.nt, self.ns, self.nv), np.int8) if self.keep_graph else None
         for k in range(self.nt):
             new = np.full_like(cost, np.inf)
             new_first = np.zeros_like(first)
@@ -211,8 +221,18 @@ class StDp:
                     new[shift:, v2][better] = c[better]
                     src = first[:self.ns - shift, v] if k else dv
                     new_first[shift:, v2][better] = src[better] if k else dv
+                    if came is not None:
+                        came[k, shift:, v2][better] = dv
             cost, first = new, new_first
         i = np.unravel_index(np.argmin(cost), cost.shape)
+        if came is not None:
+            plan, (s, v) = [], i
+            for k in range(self.nt - 1, -1, -1) if np.isfinite(cost[i]) else ():
+                plan.append((times[k], s * self.DS))
+                old = v - came[k, s, v]
+                s, v = s - old - v, old
+            self.graph = {'times': times, 'station': station, 'penalty': penalty,
+                          'plan': np.array([(0.0, 0.0)] + plan[::-1])}
         if not np.isfinite(cost[i]):
             return -7.0, 0.0                              # nothing is safe: brake hard
         acc = float(first[i]) * self.DV / self.DT

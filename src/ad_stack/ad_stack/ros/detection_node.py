@@ -23,6 +23,7 @@ from ..external import build_detector
 from ..geometry import wrap
 from ..registry import build, load_plugins
 from .convert import detections_msg, marker_msg, stamp_seconds, transform_matrix
+from .debug import Monitor
 
 KITTI_HEIGHT = 1.73
 
@@ -68,6 +69,7 @@ class DetectionNode(Node):
 
         self.det_pub = self.create_publisher(Detection3DArray, 'objects', 10)
         self.marker_pub = self.create_publisher(MarkerArray, 'objects_markers', 10)
+        self.monitor = Monitor(self)
         reliable = self.declare_parameter('reliable', False).value
         qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE if reliable
                          else ReliabilityPolicy.BEST_EFFORT)
@@ -124,6 +126,8 @@ class DetectionNode(Node):
         boxes = self.tracker.update([b for b in boxes if b.score >= self.min_score], dt)
         self.det_pub.publish(detections_msg(boxes, cloud.header))
         self.marker_pub.publish(marker_msg(boxes, cloud.header))
+        self.monitor.add(delay_ms=(self.get_clock().now().nanoseconds * 1e-9 - now) * 1e3,
+                         objects=len(boxes))
 
 
 def main():

@@ -20,11 +20,10 @@ ros2 run ad_stack evaluate --list                      # available algorithms
 ros2 run ad_stack evaluate compare_lateral.yaml        # compare steering controllers
 ros2 run ad_stack evaluate full_stack.yaml --seeds 5 --csv results.csv
 
-ros2 launch ad_stack closed_loop.launch.py scenario:=pedestrian
-rviz2                                                  # fixed frame: map
+ros2 launch ad_stack closed_loop.launch.py scenario:=pedestrian rviz:=true
 
 # Run only the LiDAR perception on a Velodyne or a rosbag
-ros2 launch ad_stack lidar.launch.py points:=/velodyne_points
+ros2 launch ad_stack lidar.launch.py points:=/velodyne_points rviz:=true
 ```
 
 If `ros2 topic hz /objects` is far below the sensor rate, clouds are being dropped: add
@@ -77,6 +76,40 @@ scenarios:
 | `*_ms` | mean compute time per 100 ms cycle on the machine running the test |
 
 With `--seeds N`, numbers are averages and `result` is the worst case.
+
+## Seeing what happens
+
+Add `rviz:=true` to any launch file. It opens RViz with a layout from `rviz/`:
+
+| Launch file | Shows | Try it without a sensor |
+|---|---|---|
+| `closed_loop` | road, true and tracked objects, all candidate paths with their cost, predictions, ST graph | `scenario:=pedestrian` |
+| `lidar` | cloud and clustered objects | `kitti:=2011_09_26_drive_0009 points:=/points` |
+| `detection` | cloud, 3D boxes, the same boxes in the camera image | `kitti:=2011_09_26_drive_0009 reliable:=true` |
+| `surround` | cloud, 3D boxes, road lines, predicted motion, plan, boxes in six images | `nuscenes:=0` |
+| `lanes` | lane lines and the middle of the lane, in 3D and in the image | `nuscenes:=0` |
+| `slam` | map, current scan, driven path | `kitti:=2011_09_30_drive_0027 points:=/points reliable:=true` |
+
+- **Candidate paths** (`lattice`): blue-green is the chosen one, green is free, red hits something. The
+  number is the cost.
+- **ST graph** (`st_dp`): time to the right, distance along the path upwards. Red is occupied by an object,
+  orange is too close, the blue line is the plan. Passing below a red block means yielding,
+  above it means going first.
+- **Objects**: white text with class, id and speed; the arrow is the way travelled in one second. With
+  `lidar` and `detection` speeds are relative to the car, so parked cars seem to move. Hide text or
+  arrows under Displays > Objects > Namespaces.
+- **Boxes in the image** do not fit? Then the calibration or the time stamps are wrong. `overlay_node` also runs
+  alone, with any node that publishes `objects`.
+
+Every node reports its output rate and delay on `/diagnostics`; `closed_loop` also publishes `debug/speed`,
+`debug/lateral_error`, `debug/localization_error`, `debug/gap`, `debug/ms/...` and more as plain
+numbers. Plot them with PlotJuggler:
+
+```bash
+sudo apt install ros-jazzy-plotjuggler-ros && ros2 run plotjuggler plotjuggler
+```
+
+For a Jetson without a screen, run RViz on another computer in the same network with the same `ROS_DOMAIN_ID`.
 
 ## Suggested exercises
 

@@ -8,13 +8,14 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py import point_cloud2
 from std_msgs.msg import Header
-from tf2_ros import TransformBroadcaster
 
 from .. import se3
 from ..evaluate import load_config_file
 from ..registry import load_plugins
 from ..slam import Slam
-from .convert import fill_pose, timed_points_from_msg
+from .convert import (fill_pose, fill_transform, stamp_seconds, tf_broadcaster,
+                      timed_points_from_msg)
+from .debug import Monitor
 
 
 class SlamNode(Node):
@@ -29,10 +30,12 @@ class SlamNode(Node):
                          else ReliabilityPolicy.BEST_EFFORT)
         self.frame, self.warned = None, False
         self.odom_pub = self.create_publisher(Odometry, 'odom', 10)
+        # The scan where SLAM placed it. RViz cannot wait long enough for the pose of the raw cloud.
+        self.scan_pub = self.create_publisher(PointCloud2, 'scan_in_map', 2)
         self.path_pub = self.create_publisher(PathMsg, 'path', 2)
         self.map_pub = self.create_publisher(
             PointCloud2, 'map', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
-        self.tf = TransformBroadcaster(self)
+        self.tf, self.monitor = tf_broadcaster(self), Monitor(self)
         self.create_subscription(PointCloud2, 'points', self.on_cloud, qos)
         self.create_timer(self.declare_parameter('map_period', 5.0).value, self.publish_map)
 
@@ -48,18 +51,28 @@ class SlamNode(Node):
                 self.get_logger().warning('The cloud has no per-point time: deskewing is off')
                 self.warned = True
         pose = self.slam.process(pts, t)
-        self.frame = msg.header.frame_id
+        first, self.frame = self.frame is None, msg.header.frame_id
         header = Header(stamp=msg.header.stamp, frame_id='odom')
         odom = Odometry(header=header, child_frame_id=self.frame)
         fill_pose(odom.pose.pose, pose)
         self.odom_pub.publish(odom)
-        p = odom.pose.pose
+        # map -> odom carries the loop-closure correction.
+        s = self.slam
+        fix = TransformStamped(header=Header(stamp=msg.header.stamp, frame_id='map'),
+                               child_frame_id='odom')
+        correction = s.key_poses[-1] @ se3.inv(s.odom[s.keys[-1]])
+        fill_transform(fix.transform, correction)
         tf = TransformStamped(header=header, child_frame_id=self.frame)
-        tf.transform.translation.x = p.position.x
-        tf.transform.translation.y = p.position.y
-        tf.transform.translation.z = p.position.z
-        tf.transform.rotation = p.orientation
-        self.tf.sendTransform(tf)
+        fill_transform(tf.transform, pose)
+        self.tf.sendTransform([fix, tf])
+        if self.scan_pub.get_subscription_count():
+            self.scan_pub.publish(point_cloud2.create_cloud_xyz32(
+                fix.header, se3.apply(correction @ pose, pts[::2]).astype('float32')))
+        if first:
+            self.publish_map()
+        now = self.get_clock().now().nanoseconds * 1e-9
+        self.monitor.add(delay_ms=(now - stamp_seconds(msg.header.stamp)) * 1e3, points=len(pts),
+                         key_poses=len(self.slam.key_poses))
 
     def publish_map(self):
         if self.frame is None:
@@ -71,16 +84,6 @@ class SlamNode(Node):
         for T in self.slam.key_poses:
             path.poses.append(PoseStamped(header=header, pose=fill_pose(PoseStamped().pose, T)))
         self.path_pub.publish(path)
-        # map -> odom carries the loop-closure correction.
-        s = self.slam
-        fix = s.key_poses[-1] @ se3.inv(s.odom[s.keys[-1]])
-        pose = fill_pose(PoseStamped().pose, fix)
-        tf = TransformStamped(header=header, child_frame_id='odom')
-        tf.transform.translation.x = pose.position.x
-        tf.transform.translation.y = pose.position.y
-        tf.transform.translation.z = pose.position.z
-        tf.transform.rotation = pose.orientation
-        self.tf.sendTransform(tf)
 
 
 def main():

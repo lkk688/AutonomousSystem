@@ -17,6 +17,7 @@ from ..modules.perception import LidarDetector
 from ..pipeline import DEFAULT_STACK
 from ..registry import build, load_plugins
 from .convert import detections_msg, marker_msg, points_from_msg
+from .debug import Monitor
 
 
 class LidarNode(Node):
@@ -38,6 +39,7 @@ class LidarNode(Node):
         self.last = None
         self.det_pub = self.create_publisher(Detection3DArray, 'objects', 10)
         self.marker_pub = self.create_publisher(MarkerArray, 'objects_markers', 10)
+        self.monitor = Monitor(self)
         self.create_subscription(PointCloud2, 'points', self.on_cloud, qos)
 
     def on_cloud(self, msg):
@@ -52,6 +54,8 @@ class LidarNode(Node):
         objects = self.tracker.update(self.detector.detect(pts), dt)
         self.det_pub.publish(detections_msg(objects, msg.header))
         self.marker_pub.publish(marker_msg(objects, msg.header))
+        self.monitor.add(delay_ms=(self.get_clock().now().nanoseconds * 1e-9 - now) * 1e3,
+                         points=len(pts), objects=len(objects))
 
 
 def main():

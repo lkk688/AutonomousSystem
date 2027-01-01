@@ -71,4 +71,5 @@ class Pipeline:
         acc = self.longitudinal.accel(ego, acc, speed, dt)
         if not np.isfinite([acc, steer]).all():
             raise FloatingPointError('controller produced a non-finite command')
-        return {'ego': ego, 'objects': objects, 'path': path, 'accel': acc, 'steer': steer}
+        return {'ego': ego, 'objects': objects, 'path': path, 'accel': acc, 'steer': steer,
+                'speed': speed}

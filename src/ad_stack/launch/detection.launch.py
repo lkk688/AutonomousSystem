@@ -1,3 +1,4 @@
+from ad_stack.ros.rviz import rviz
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
@@ -20,6 +21,13 @@ def generate_launch_description():
         DeclareLaunchArgument('reliable', default_value='false'),
         DeclareLaunchArgument('kitti', default_value='',
                               description='Also play this KITTI raw drive as input'),
+        DeclareLaunchArgument('frame', default_value='velodyne',
+                              description='Frame of the clouds, for RViz'),
+        *rviz('detection', LaunchConfiguration('frame'), ['points']),
+        Node(package='ad_stack', executable='overlay_node', output='screen',
+             condition=IfCondition(LaunchConfiguration('rviz')),
+             parameters=[{'reliable': value('reliable', bool)}],
+             remappings=[(t, LaunchConfiguration(t)) for t in ('image', 'camera_info')]),
         Node(package='ad_stack', executable='kitti_player', output='screen',
              condition=IfCondition(PythonExpression(["'", kitti, "' != ''"])),
              parameters=[{'drive': ParameterValue(kitti, value_type=str)}]),

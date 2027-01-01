@@ -1,0 +1,130 @@
+Panels:
+- Class: rviz_common/Displays
+  Name: Displays
+  Help Height: 0
+  Tree Height: 420
+  Property Tree Widget:
+    Expanded: null
+    Splitter Ratio: 0.5
+Visualization Manager:
+  Class: ''
+  Displays:
+  - Class: rviz_default_plugins/Grid
+    Name: Grid
+    Enabled: true
+    Value: true
+    Cell Size: 10
+    Plane Cell Count: 20
+    Color: 70; 70; 75
+    Alpha: 0.5
+    Reference Frame: <Fixed Frame>
+    Offset:
+      X: 0
+      Y: 0
+      Z: -1.7
+  - Class: rviz_default_plugins/PointCloud2
+    Name: LiDAR
+    Enabled: true
+    Value: true
+    Topic:
+      Value: /points
+      Depth: 5
+      History Policy: Keep Last
+      Reliability Policy: Best Effort
+      Durability Policy: Volatile
+    Style: Points
+    Size (Pixels): 2
+    Alpha: 0.9
+    Decay Time: 0
+    Color Transformer: Intensity
+    Channel Name: intensity
+    Use rainbow: true
+    Autocompute Intensity Bounds: true
+  - Class: rviz_default_plugins/MarkerArray
+    Name: Objects
+    Enabled: true
+    Value: true
+    Topic:
+      Value: /objects_markers
+      Depth: 5
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Durability Policy: Volatile
+    Namespaces:
+      objects: true
+      text: true
+      velocity: true
+  - Class: rviz_default_plugins/Axes
+    Name: Sensor
+    Enabled: true
+    Value: true
+    Reference Frame: <Fixed Frame>
+    Length: 1.5
+    Radius: 0.12
+  - Class: rviz_default_plugins/Image
+    Name: Objects in the camera
+    Enabled: true
+    Value: true
+    Topic:
+      Value: /objects_image
+      Depth: 2
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Durability Policy: Volatile
+    Normalize Range: false
+  - Class: rviz_default_plugins/TF
+    Name: Frames
+    Enabled: false
+    Value: false
+    Show Names: true
+    Marker Scale: 3
+  Enabled: true
+  Name: root
+  Global Options:
+    Background Color: 26; 27; 30
+    Fixed Frame: velodyne
+    Frame Rate: 30
+  Tools:
+  - Class: rviz_default_plugins/Interact
+    Hide Inactive Objects: true
+  - Class: rviz_default_plugins/MoveCamera
+  - Class: rviz_default_plugins/Measure
+    Line color: 128; 128; 0
+  - Class: rviz_default_plugins/FocusCamera
+  Transformation:
+    Current:
+      Class: rviz_default_plugins/TF
+  Value: true
+  Views:
+    Current:
+      Class: rviz_default_plugins/ThirdPersonFollower
+      Name: Current View
+      Target Frame: velodyne
+      Distance: 40
+      Pitch: 0.55
+      Yaw: 3.1416
+      Focal Point:
+        X: 8
+        Y: 0
+        Z: 0
+      Near Clip Distance: 0.01
+    Saved:
+    - Class: rviz_default_plugins/TopDownOrtho
+      Name: Top down
+      Target Frame: velodyne
+      Scale: 14
+      Angle: 0
+      X: 15
+      Y: 0
+Window Geometry:
+  Width: 1600
+  Height: 900
+  X: 60
+  Y: 40
+  Displays:
+    collapsed: false
+  Views:
+    collapsed: true
+  Hide Left Dock: false
+  Hide Right Dock: true
+  QMainWindow State: 000000ff00000000fd00000002000000000000014a00000241fc0200000001fb000000100044006900730070006c0061007900730100000011000002410000001700ffffff00000003000006400000012cfc0100000001fb0000002a004f0062006a006500630074007300200069006e0020007400680065002000630061006d0065007200610100000000000006400000003e00ffffff000004f00000024100000004000000040000000800000008fc0000000100000002000000010000000a0054006f006f006c00730100000000ffffffff0000000000000000

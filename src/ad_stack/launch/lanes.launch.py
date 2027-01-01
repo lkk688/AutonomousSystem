@@ -1,3 +1,4 @@
+from ad_stack.ros.rviz import rviz
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
@@ -16,6 +17,7 @@ def generate_launch_description():
                 'max_lane_width': '5.0', 'reliable': 'true', 'rate': '1.0'}
     return LaunchDescription([
         *(DeclareLaunchArgument(k, default_value=v) for k, v in defaults.items()),
+        *rviz('lanes', LaunchConfiguration('base_frame')),
         DeclareLaunchArgument('nuscenes', default_value='',
                               description='Also play this nuScenes scene: a name or a number'),
         Node(package='ad_stack', executable='nuscenes_player', output='screen',

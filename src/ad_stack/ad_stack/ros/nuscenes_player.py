@@ -15,11 +15,11 @@ from rclpy.node import Node
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image, PointCloud2, PointField
 from sensor_msgs_py import point_cloud2
 from std_msgs.msg import Header
-from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
+from tf2_ros import StaticTransformBroadcaster
 
 from ..modules.surround import CAMERAS
 from ..nuscenes_data import _pose
-from .convert import fill_pose, fill_transform
+from .convert import fill_pose, fill_transform, tf_broadcaster
 
 
 def load_scene(root, scene, version='v1.0-trainval'):
@@ -71,7 +71,7 @@ class NuScenesPlayer(Node):
                 self.create_publisher(CompressedImage, f'{c.lower()}/compressed', 5) if self.jpeg
                 else self.create_publisher(Image, f'{c.lower()}/image', 5))
             self.info_pub[c] = self.create_publisher(CameraInfo, f'{c.lower()}/camera_info', 5)
-        self.tf, self.static_tf = TransformBroadcaster(self), StaticTransformBroadcaster(self)
+        self.tf, self.static_tf = tf_broadcaster(self), StaticTransformBroadcaster(self)
         fixed, seen = [], set()
         for e in self.events:
             if e['name'] not in seen:

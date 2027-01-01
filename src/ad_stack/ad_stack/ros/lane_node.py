@@ -24,6 +24,7 @@ from ..external import build_detector
 from ..modules.lanes import centre_line, to_ground
 from ..registry import load_plugins
 from .convert import plan_msg, stamp_seconds, transform_matrix
+from .debug import Monitor
 from .detection_node import image_array
 
 COLORS = ((255, 60, 60), (70, 130, 255), (255, 210, 0), (230, 60, 230), (0, 220, 220), (255, 140, 0))
@@ -57,7 +58,7 @@ class LaneNode(Node):
                                         qos_profile=qos),
              message_filters.Subscriber(self, CameraInfo, 'camera_info', qos_profile=qos)], 3)
         self.sync.registerCallback(self.on_image)
-        self.log, self.warned = [], False
+        self.log, self.warned, self.monitor = [], False, Monitor(self)
         self.create_timer(5.0, self.report)
 
     def on_image(self, msg, info):
@@ -88,6 +89,7 @@ class LaneNode(Node):
             self.path_pub.publish(path)
         now = self.get_clock().now().nanoseconds * 1e-9
         self.log.append((now - stamp_seconds(msg.header.stamp), len(lines), middle is not None))
+        self.monitor.add(delay_ms=self.log[-1][0] * 1e3, lines=len(lines), path=middle is not None)
 
     def publish_lines(self, lines, header):
         out = MarkerArray(markers=[Marker(header=header, action=Marker.DELETEALL)])

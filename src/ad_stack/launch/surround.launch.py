@@ -1,3 +1,4 @@
+from ad_stack.ros.rviz import rviz
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.conditions import IfCondition
@@ -27,6 +28,13 @@ def generate_launch_description():
                 'command': 'straight'}
     return LaunchDescription([
         *(DeclareLaunchArgument(k, default_value=v) for k, v in defaults.items()),
+        *rviz('surround', topics=['points']),
+        Node(package='ad_stack', executable='overlay_node', output='screen',
+             condition=IfCondition(LaunchConfiguration('rviz')),
+             parameters=[{'cameras': ['cam_front_left', 'cam_front', 'cam_front_right',
+                                      'cam_back_left', 'cam_back', 'cam_back_right'],
+                          'compressed': value('compressed', bool),
+                          'reliable': value('reliable', bool)}]),
         DeclareLaunchArgument('nuscenes', default_value='',
                               description='Also play this nuScenes scene: a name or a number'),
         Node(package='ad_stack', executable='nuscenes_player', output='screen',

@@ -2,9 +2,12 @@
 import numpy as np
 from geometry_msgs.msg import Point, Pose, PoseStamped, Quaternion
 from nav_msgs.msg import Path as PathMsg
+from rclpy.qos import QoSProfile
 from scipy.spatial.transform import Rotation
-from sensor_msgs.msg import PointField
+from sensor_msgs.msg import Image, PointField
 from sensor_msgs_py import point_cloud2
+from std_msgs.msg import ColorRGBA
+from tf2_ros import TransformBroadcaster
 from vision_msgs.msg import Detection3D, Detection3DArray, ObjectHypothesisWithPose
 from visualization_msgs.msg import Marker, MarkerArray
 
@@ -13,6 +16,12 @@ from .. import se3
 COLORS = {'Car': (0.1, 0.8, 0.3), 'Pedestrian': (0.95, 0.3, 0.2), 'Cyclist': (0.2, 0.5, 1.0),
           'car': (0.1, 0.8, 0.3), 'pedestrian': (0.95, 0.3, 0.2), 'bicycle': (0.2, 0.5, 1.0),
           'motorcycle': (0.2, 0.5, 1.0), 'truck': (0.9, 0.7, 0.1), 'bus': (0.9, 0.7, 0.1)}
+
+
+def tf_broadcaster(node):
+    """TransformBroadcaster that sends only the newest pose. By default ROS keeps 100 and delivers them
+    in order, so one lost message holds back all later ones: RViz was up to 3 s late."""
+    return TransformBroadcaster(node, qos=QoSProfile(depth=1))
 
 
 def quaternion(yaw):
@@ -100,16 +109,37 @@ def detections_msg(boxes, header, z=None):
     return msg
 
 
-def marker_msg(boxes, header, z=None, color=None):
+def marker_msg(boxes, header, z=None, color=None, alpha=0.6, ns='objects', notes=True):
+    """Boxes; with `notes` also their class, id and speed, and an arrow as long as the way they
+    travel in one second. RViz can hide each of these namespaces."""
     msg = MarkerArray(markers=[Marker(header=header, action=Marker.DELETEALL)])
     for i, b in enumerate(boxes):
-        m = Marker(header=header, ns='objects', id=i, type=Marker.CUBE, action=Marker.ADD)
+        m = Marker(header=header, ns=ns, id=i, type=Marker.CUBE, action=Marker.ADD)
         m.pose.position = Point(x=float(b.x), y=float(b.y), z=float(b.z if z is None else z))
         m.pose.orientation = quaternion(b.yaw)
         m.scale.x, m.scale.y, m.scale.z = map(float, (b.length, b.width, b.height))
         m.color.r, m.color.g, m.color.b, m.color.a = (
-            *(color or COLORS.get(b.label, (0.7, 0.7, 0.7))), 0.6)
+            *(color or COLORS.get(b.label, (0.7, 0.7, 0.7))), alpha)
         msg.markers.append(m)
+        if not notes:
+            continue
+        speed = float(np.hypot(b.vx, b.vy))
+        text = Marker(header=header, ns='text', id=i, type=Marker.TEXT_VIEW_FACING)
+        text.pose.position = Point(x=m.pose.position.x, y=m.pose.position.y,
+                                   z=m.pose.position.z + b.height / 2 + 0.6)
+        text.scale.z, text.color = 0.8, ColorRGBA(r=1.0, g=1.0, b=1.0, a=1.0)
+        text.text = ' '.join([b.label] * (b.label != 'unknown') + [f'#{b.id}'] * (b.id >= 0)
+                             + [f'{speed:.1f} m/s'] * (speed > 0.5))
+        if text.text:
+            msg.markers.append(text)
+        if speed > 0.5:
+            arrow = Marker(header=header, ns='velocity', id=i, type=Marker.ARROW)
+            arrow.color = ColorRGBA(r=m.color.r, g=m.color.g, b=m.color.b, a=1.0)
+            arrow.pose.orientation.w = 1.0
+            arrow.scale.x, arrow.scale.y, arrow.scale.z = 0.15, 0.4, 0.5
+            p = m.pose.position
+            arrow.points = [p, Point(x=p.x + float(b.vx), y=p.y + float(b.vy), z=p.z)]
+            msg.markers.append(arrow)
     return msg
 
 
@@ -147,3 +177,46 @@ def line_markers(result, keep, min_score, header, ground=-1.8):
             if np.linalg.norm(path[-1] - path[0]) > 1.0:   # standing objects need no line
                 add('future', path, box[2], (0.3, 1.0, 0.5), 0.1)
     return out
+
+
+def strip(header, ns, number, points, color, width, z=0.0, alpha=1.0, dashed=False):
+    """A line through [N, 2] points; dashed: every other piece is left out."""
+    m = Marker(header=header, ns=ns, id=number,
+               type=Marker.LINE_LIST if dashed else Marker.LINE_STRIP)
+    m.pose.orientation.w, m.scale.x = 1.0, float(width)
+    m.color = ColorRGBA(r=float(color[0]), g=float(color[1]), b=float(color[2]), a=float(alpha))
+    m.points = [Point(x=float(x), y=float(y), z=float(z)) for x, y in points]
+    if dashed:
+        m.points = [p for i in range(0, len(m.points) - 1, 2) for p in m.points[i:i + 2]]
+    return m
+
+
+def planner_markers(candidates, chosen, objects, header, horizon=5.0):
+    """What the planner considered: every candidate path with its cost (red: it hits something),
+    and where it expects the objects to go."""
+    out = MarkerArray(markers=[Marker(header=header, action=Marker.DELETEALL)])
+    for i, (offset, cost, hit, points) in enumerate(candidates):
+        if len(points) < 2:
+            continue
+        best = offset == chosen
+        color = (0.1, 0.9, 1.0) if best else (1.0, 0.25, 0.2) if hit else (0.5, 0.8, 0.4)
+        out.markers.append(strip(header, 'candidates', i, points[::4], color,
+                                 0.25 if best else 0.08, 0.1, 1.0 if best else 0.7))
+        text = Marker(header=header, ns='cost', id=i, type=Marker.TEXT_VIEW_FACING,
+                      text=f'{cost:.1f}')
+        x, y = points[min(64 + 8 * (i % 3), len(points) - 1)]          # three rows, to be readable
+        text.pose.position = Point(x=float(x), y=float(y), z=0.5)
+        text.scale.z, text.color = 0.8, ColorRGBA(r=color[0], g=color[1], b=color[2], a=1.0)
+        out.markers.append(text)
+    for i, o in enumerate(objects):
+        if np.hypot(o.vx, o.vy) > 0.5:
+            t = np.linspace(0, horizon, 11)[:, None]
+            out.markers.append(strip(header, 'prediction', i, [o.x, o.y] + t * [o.vx, o.vy],
+                                     (1.0, 0.8, 0.1), 0.2, 0.3, dashed=True))
+    return out
+
+
+def image_msg(image, header):
+    h, w = image.shape[:2]
+    return Image(header=header, height=h, width=w, encoding='rgb8', step=3 * w,
+                 data=image.tobytes())
