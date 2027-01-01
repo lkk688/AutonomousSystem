@@ -10,6 +10,7 @@ from . import modules  # noqa: F401  (registers the built-in algorithms)
 from .geometry import rot
 from .modules.perception import LidarDetector
 from .registry import build, load_plugins
+from .se3 import from_rpy, inv
 
 DEFAULT_STACK = {
     'localization': 'ekf',
@@ -19,6 +20,7 @@ DEFAULT_STACK = {
     'tracker': 'kalman',
     'prediction': 'constant_velocity',
     'decision': 'none',              # traffic rules: 'rules'
+    'lights': 'simulator',            # who reads the traffic lights: 'simulator' or 'camera'
     'path_planner': 'lattice',
     'speed_planner': 'st_dp',
     'lateral': 'lqr',
@@ -74,6 +76,9 @@ class Pipeline:
         if stack['perception'] not in ('lidar', 'oracle'):
             raise ValueError("perception must be 'lidar' or 'oracle'")
         self.detector = LidarDetector(stack) if stack['perception'] == 'lidar' else None
+        reader = build('lights', stack['lights'])
+        self.light_reader = reader if hasattr(reader, 'read') else None
+        self.heads = route.map.heads() if route else []
         for name in ('localization', 'tracker', 'lateral', 'longitudinal'):
             setattr(self, name, build(name, stack[name]))
         self.localization.reset(initial_state)
@@ -92,9 +97,15 @@ class Pipeline:
             return truth
         return self.tracker.update(to_world(self.detector.detect(points), ego), dt)
 
-    def step(self, dt, meas, points, truth, signals=None):
+    def step(self, dt, meas, points, truth, signals=None, camera=None):
+        """camera: (image, K, pose of the camera on the car), only needed by `lights: camera`."""
         self.t += dt
         ego = self._timed('localization', self.localization.step, dt, meas)
+        if self.light_reader and self.heads:
+            image, K, mount = camera
+            pose = from_rpy(ego.x, ego.y, 0, 0, 0, np.degrees(ego.yaw)) @ mount
+            self.readings, signals = self._timed('lights', self.light_reader.read, self.t, image, self.heads, K,
+                                                 inv(pose))
         objects = self._timed('perception', self._perceive, ego, points, truth, dt)
         objects, path, acc, speed = self.planner.step(self.t, ego, objects, signals)
         steer = self._timed('control', self.lateral.steer, ego, path, dt)
@@ -102,4 +113,4 @@ class Pipeline:
         if not np.isfinite([acc, steer]).all():
             raise FloatingPointError('controller produced a non-finite command')
         return {'ego': ego, 'objects': objects, 'path': path, 'accel': acc, 'steer': steer,
-                'speed': speed, 'decision': self.planner.decided}
+                'speed': speed, 'decision': self.planner.decided, 'signals': signals}

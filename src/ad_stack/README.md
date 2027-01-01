@@ -203,8 +203,8 @@ there. The arrow sets the direction, and so the side of the road.
 - **Decision** (`modules/decision.py`): a rule does not brake, it puts a wall across the road, and the speed
   planner stops there. So each rule works with each speed planner. RViz shows the walls in red and, above the
   car, what it reacts to.
-- **Lights** come from the simulator (`traffic_lights`); nothing here recognizes them in images yet. A light that
-  nobody reports counts as red.
+- **Lights** come from the simulator (`traffic_lights`) or from a camera, see
+  [Traffic lights from a camera](#traffic-lights-from-a-camera). A light that nobody reports counts as red.
 
 | Rule | What it does | Without it |
 |---|---|---|
@@ -252,6 +252,81 @@ Exercises:
    oncoming traffic. Add that, and measure the time in `left_turn`.
 3. Cancel a lane change when a fast car appears from behind.
 4. Draw a roundabout in a map of your own. Which rules still work?
+
+### Traffic lights from a camera
+
+```bash
+ros2 launch ad_stack stack.launch.py config:=town.yaml scenario:=red_light lights:=camera rviz:=true   # simulated camera
+ros2 launch ad_stack lights.launch.py nuscenes:=scene-0095 rviz:=true                                   # real images
+ros2 run ad_stack evaluate compare_lights.yaml                                                          # without ROS
+```
+
+In RViz, switch on "Lights in the camera" for the first one. A light is read in four steps (`modules/traffic_lights.py`):
+
+1. **Where?** The map says where the lights hang, and the position of the car where that is in the image.
+2. **Detect** lights around there and **match** them with the map. An error of the pose moves all lights alike, so
+   the common offset is found first.
+3. **Classify** each one: red, yellow, green or unknown.
+4. **Remember**: the readings of the last 0.5 s vote, so one wrong reading changes nothing. After 1 s without a
+   reading the light is unknown, and the car stops.
+
+Without a map (`lights_from:=none`) all lights are found and drawn, but nobody knows which one is ours.
+
+Why not skip the detector and trust the map? While the car waits, its heading drifts by a few degrees, which is
+more than the distance between two lights. In `compare_lights.yaml` (six of the scenarios, two seeds), `detector:
+map` loses the lights and runs out of time in `yellow_light` and `blocked_exit`. With a detector, everything is as
+with the lights from the simulator.
+
+**Classifiers**, on 8690 labelled lights of BDD100K at least 10 pixels high:
+
+| `classifier` | Red found | Green found | Yellow found | Red taken for green | At night |
+|---|---|---|---|---|---|
+| `colour`: thresholds, no training | 77 % | 73 % | 63 % | 6.4 % | 84 % |
+| `autoware`: MobileNetV2, trained in Japan | 85 % | 87 % | 54 % | 2.0 % | 91 % |
+| `cnn`: small network, trained here | **92 %** | **97 %** | 51 % | **0.6 %** | **97 %** |
+
+Lights in Japan lie on their side. Shown upright ones from the USA, `autoware` takes every fourth green light for
+red, so they are turned first. Yellow is rare (219 of 11,800 lights for training), and more than half of what `cnn`
+calls yellow is not.
+
+**Detectors** in the whole image, without a map, on all 4946 test images (RTX 5080):
+
+| `detector` | Lights found | Time |
+|---|---|---|
+| `autoware_lights`: YOLOX-s, made for parts of an image | 22 % | 25 ms |
+| `rfdetr`, small / large | 58 / 66 % | 21 / 25 ms |
+| `rfdetr`, small, `tile: 480` | 79 % | 43 ms |
+
+**With a map**, `rfdetr` small gets only the part of the image that matters and finds 88 % of the 400 lights that
+the nuScenes map expects in ten scenes; `autoware_lights` finds 29 % and `lamps` (glowing spots, no network) 19 %.
+nuScenes has no labels for the colours. As a small check: of the five times that the car drove over a stop line, the
+light was read as green four times (once with a red arrow for the left lane); the fifth was a right turn at red, and
+the image shows that it was red.
+
+Train `cnn` yourself in a few minutes, also with your own images:
+
+```bash
+# samples.json and data/ of https://huggingface.co/datasets/dgural/bdd100k (for teaching and research)
+python3 -m ad_stack.nn.train_light_classifier ~/bdd100k_val $LIGHT_MODELS/light_classifier_bdd.onnx
+BDD_ROOT=~/bdd100k_val ros2 run ad_stack evaluate_lights lights_bdd.yaml --frames 500
+```
+
+`LIGHT_MODELS` is the folder with the weights. Those of Autoware (Apache 2.0) are
+`traffic_light_classifier_mobilenetv2_batch_1.onnx` from
+[traffic_light_classifier](https://huggingface.co/AutowareFoundation/traffic_light_classifier) and
+`tlr_car_ped_yolox_s_batch_1.onnx` from
+[traffic_light_fine_detector](https://huggingface.co/AutowareFoundation/traffic_light_fine_detector).
+
+Limits: arrows are read by their colour only, and only separate arrow lights get a name of their own; flashing lights
+and lights that are switched off are not handled; the simulated camera draws simple shapes, which networks were
+not trained for, so use `lamps` there.
+
+Exercises:
+
+1. `cnn` is weak at yellow. Give it more: weight the classes, or copy yellow lights with more jitter.
+2. A light that was green cannot turn red without yellow. Put that into `Memory`. Does it help, and what happens
+   if yellow was missed?
+3. Measure how far away a light is when it is first read correctly. At 15 m/s, is that enough to stop?
 
 ## Closed loop with camera images
 

@@ -3,6 +3,7 @@
 Needs the nuscenes-devkit package and the trainval data; NUSCENES_ROOT points to the folder that
 contains samples/, sweeps/ and v1.0-trainval/.
 """
+import json
 import os
 import pickle
 
@@ -10,6 +11,7 @@ import numpy as np
 
 from . import se3
 from .modules.surround import CAMERAS, CLASSES
+from .road_map import Head
 
 SWEEPS = 10                                                # in addition to the current one
 
@@ -302,3 +304,30 @@ def load_occupancy(root, record):
         return None
     with np.load(path) as z:
         return z['semantics'], z['mask_camera'].astype(bool)
+
+
+def light_heads(root, scene):
+    """Traffic lights around a scene (name or number), from the map expansion. Lights for the same approach to
+    a junction get the same name, apart from those that only have arrows."""
+    def table(name):
+        with open(os.path.join(root, 'v1.0-trainval', name + '.json')) as f:
+            return json.load(f)
+    scenes = table('scene')
+    chosen = next((s for s in scenes if s['name'] == scene), None) or scenes[int(scene)]
+    place = next(v['location'] for v in table('log') if v['token'] == chosen['log_token'])
+    with open(os.path.join(root, 'maps', 'expansion', place + '.json')) as f:
+        lights = json.load(f)['traffic_light']
+    out = []
+    for v in lights:
+        p, lamps = v['pose'], [i['rel_pos']['tz'] for i in v['items']] or [0.0]
+        if v['traffic_light_type'] == 'VERTICAL':          # the pose is the lower end of the housing
+            tall, wide = max(lamps) + 0.2, 0.4
+        else:
+            tall, wide = 0.4, 1.1
+        arrows = {i['shape'] for i in v['items']}
+        name = (v['from_road_block_token'] or v['token'])[:8]
+        if 'CIRCLE' not in arrows and arrows:
+            name += '_' + '_'.join(sorted(arrows)).lower()
+        out.append(Head(name, np.array([p['tx'], p['ty'], p['tz'] + tall / 2]),
+                        p['rz'], (wide, tall)))
+    return out

@@ -104,6 +104,7 @@ class Simulator:
 
     def __init__(self, scenario, seed=0):
         self.rng = np.random.default_rng(seed)
+        self.rng_image = np.random.default_rng(seed + 1000)  # the other noise stays the same without images
         self.map, self.route, self.violations = scenario.get('map'), None, []
         start = 5.0
         if self.map:

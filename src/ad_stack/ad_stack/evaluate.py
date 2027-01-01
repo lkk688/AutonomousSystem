@@ -15,6 +15,7 @@ from . import modules  # noqa: F401
 from .pipeline import Pipeline
 from .registry import available, load_plugins
 from .road_map import RoadMap, Route
+from .sim_camera import camera_image
 from .simulator import Simulator
 
 DT = 0.1
@@ -75,7 +76,8 @@ def run(scenario, stack, seed=0, plugins=(), on_step=None):
     while sim.t < sim.duration and not sim.arrived():
         truth = sim.boxes()
         points = sim.lidar() if pipe.detector else None
-        out = pipe.step(DT, sim.measurements(), points, truth, sim.signals())
+        camera = camera_image(sim) if pipe.light_reader and pipe.heads else None
+        out = pipe.step(DT, sim.measurements(), points, truth, sim.signals(), camera)
         if on_step:
             on_step(sim, out, points)
 

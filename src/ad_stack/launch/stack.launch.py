@@ -15,6 +15,8 @@ from launch_ros.actions import Node
 ARGUMENTS = {
     'source': ('sim', 'sim, nuscenes, or none for real sensors or a rosbag'),
     'perception': ('lidar', 'lidar (clustering), detection (KITTI networks) or surround'),
+    'lights': ('sim', 'sim: the simulator tells the colours; camera: read them from images. '
+                      'Needs a config with a map'),
     'config': ('full_stack.yaml', 'Algorithms of every node, and the scenarios'),
     'scenario': ('', 'For source:=sim; default: the first one in the config'),
     'seed': ('0', 'For source:=sim: noise of the sensors'),
@@ -32,7 +34,8 @@ ARGUMENTS = {
 def nodes(context):
     a = {k: LaunchConfiguration(k).perform(context) for k in ARGUMENTS}
     for key, allowed in (('source', ('sim', 'nuscenes', 'none')),
-                         ('perception', ('lidar', 'detection', 'surround'))):
+                         ('perception', ('lidar', 'detection', 'surround')),
+                         ('lights', ('sim', 'camera'))):
         if a[key] not in allowed:
             raise ValueError(f'{key} must be one of {allowed}, not "{a[key]}"')
     loop, config = a['loop'].lower() == 'true', {'config': a['config']}
@@ -41,8 +44,14 @@ def nodes(context):
         return Node(package='ad_stack', executable=name, output='screen', parameters=list(params),
                     remappings=list(remap), **kw)
     out = []
+    camera = a['lights'] == 'camera'
+    if camera and a['source'] == 'nuscenes':
+        raise ValueError('The route of a recording has no map; see lights.launch.py for its lights')
+    if camera:
+        out.append(node('traffic_light_node', config, {'reliable': a['source'] == 'sim'},
+                        remap=[('image', 'camera/image'), ('camera_info', 'camera/camera_info')]))
     if a['source'] == 'sim':
-        out.append(node('sim_node', config, {'scenario': a['scenario'], 'seed': int(a['seed']),
+        out.append(node('sim_node', config, {'scenario': a['scenario'], 'seed': int(a['seed']), 'camera': camera,
                                              'loop': loop}, on_exit=Shutdown()))
     if a['source'] == 'nuscenes':
         out.append(node('nuscenes_player', {'scene': a['scene'], 'route': True, 'loop': loop},

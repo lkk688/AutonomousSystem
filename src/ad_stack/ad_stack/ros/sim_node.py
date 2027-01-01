@@ -1,7 +1,8 @@
 """The built-in simulator as a node: publishes sensors and a route, obeys control_command.
 
 With a map it also publishes the traffic lights, and it accepts a new route from routing_node. Then it goes
-on after the goal is reached, until the next goal.
+on after the goal is reached, until the next goal. With camera:=true it shows the lights to a front camera
+instead, and traffic_light_node has to read them.
 
 Unlike closed_loop_node, which computes everything in one step, the other nodes run on their own here. Their
 delays are real, and a node may fail. Without commands for 0.5 s the simulated car brakes by itself.
@@ -13,7 +14,7 @@ from ad_msgs.msg import Control, EgoSensors, Route as RouteMsg, TrafficLight, Tr
 from geometry_msgs.msg import Point, PoseWithCovarianceStamped, TransformStamped
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
-from sensor_msgs.msg import PointCloud2
+from sensor_msgs.msg import CameraInfo, Image, PointCloud2
 from sensor_msgs_py import point_cloud2
 from std_msgs.msg import Header
 from tf2_ros import StaticTransformBroadcaster
@@ -22,8 +23,9 @@ from visualization_msgs.msg import MarkerArray
 from ..evaluate import DT, load_config
 from ..geometry import LIDAR_HEIGHT, ego_box
 from ..road_map import Route
+from ..sim_camera import HEIGHT, MOUNT, WIDTH, K, camera_image
 from ..simulator import Simulator
-from .convert import marker_msg, quaternion
+from .convert import fill_transform, image_msg, marker_msg, quaternion
 from .debug import Monitor
 from .frames import LATCHED, NEWEST, EgoTrack, points_msg, run
 from .routing_node import route_msg
@@ -52,11 +54,19 @@ class SimNode(Node):
         self.create_subscription(Control, 'control_command', self.on_command, NEWEST)
         self.create_subscription(Odometry, 'odom', self.estimate.add, NEWEST)
         self.create_subscription(RouteMsg, 'route', self.on_route, LATCHED)
+        self.camera = self.declare_parameter('camera', False).value
+        if self.camera:
+            if 'map' not in self.scenario:
+                raise ValueError('camera:=true needs a config with a map, such as town.yaml')
+            self.image_pub = self.create_publisher(Image, 'camera/image', 2)
+            self.info_pub = self.create_publisher(CameraInfo, 'camera/camera_info', 2)
         self.static_tf = StaticTransformBroadcaster(self)
         mount = TransformStamped(child_frame_id='lidar')
         mount.header.stamp, mount.header.frame_id = self.get_clock().now().to_msg(), 'base_link'
         mount.transform.translation.z = LIDAR_HEIGHT
-        self.static_tf.sendTransform(mount)
+        camera = TransformStamped(header=mount.header, child_frame_id='camera')
+        fill_transform(camera.transform, MOUNT)
+        self.static_tf.sendTransform([mount, camera])
         self.restart()
         self.create_timer(DT, self.tick)
 
@@ -90,7 +100,8 @@ class SimNode(Node):
         return (time.monotonic() > self.begin and self.count_publishers('control_command')
                 and self.count_publishers('plan') and self.count_publishers('tracks')
                 and self.count_publishers('objects') and self.cloud_pub.get_subscription_count()
-                and self.sensor_pub.get_subscription_count())
+                and self.sensor_pub.get_subscription_count()
+                and (not self.camera or self.image_pub.get_subscription_count()))
 
     def drive(self):
         """What the car does with the last command."""
@@ -126,7 +137,11 @@ class SimNode(Node):
         truth.twist.twist.linear.x, truth.twist.twist.angular.z = float(ego.v), float(sim.yaw_rate)
         self.truth_pub.publish(truth)
         self.sensor_pub.publish(sensors)
-        if sim.map:
+        if self.camera:
+            seen = Header(stamp=world.stamp, frame_id='camera')
+            self.info_pub.publish(CameraInfo(header=seen, width=WIDTH, height=HEIGHT, k=K.ravel().tolist()))
+            self.image_pub.publish(image_msg(camera_image(sim)[0], seen))
+        elif sim.map:
             self.light_pub.publish(TrafficLights(header=world, lights=[
                 TrafficLight(name=k, state=v) for k, v in sim.signals().items()]))
         self.cloud_pub.publish(point_cloud2.create_cloud_xyz32(

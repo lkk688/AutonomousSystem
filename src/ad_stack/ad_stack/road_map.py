@@ -30,6 +30,15 @@ class Lane:
 
 
 @dataclass
+class Head:
+    """One housing of a traffic light. Those with the same name always show the same."""
+    name: str
+    position: np.ndarray     # of its middle, [x, y, z] in the map
+    yaw: float               # direction in which it shines
+    size: tuple = (0.4, 1.1)  # width, height in m
+
+
+@dataclass
 class Crosswalk:
     name: str
     start: np.ndarray
@@ -170,6 +179,25 @@ class RoadMap:
         t = t % p['cycle']
         start, end = p['green']
         return 'green' if start <= t < end else 'yellow' if end <= t < end + p.get('yellow', 3) else 'red'
+
+    def heads(self):
+        """Where the lights hang: listed in the map as `heads: [[x, y, z, heading], ...]`, or one above every
+        lane, on the far side of the junction."""
+        out = []
+        for light, phase in self.lights.items():
+            places = phase.get('heads')
+            if places is None:
+                places = []
+                for name in phase['lanes']:
+                    path, across = self.lanes[name].path, [20.0]
+                    way = path.xy[-1] - path.xy[-2]
+                    way = way / np.linalg.norm(way)
+                    across += [float((self.lanes[n].path.xy[-1] - path.xy[-1]) @ way)
+                               for n in self.next[name] if abs(self.lanes[n].turn) < 0.5]
+                    x, y = path.xy[-1] + way * (across[-1] + 1.0)
+                    places.append([x, y, 5.5, np.degrees(np.arctan2(-way[1], -way[0]))])
+            out += [Head(light, np.array(p[:3], float), float(np.radians(p[3]))) for p in places]
+        return out
 
     def find_route(self, start, goal, change_cost=30.0):
         """Names of the lanes on the cheapest way (Dijkstra). Two neighbours in a row: change lanes."""

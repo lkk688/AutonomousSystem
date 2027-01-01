@@ -1,0 +1,13 @@
+# Traffic light recognition on BDD100K, see evaluate_lights.py
+root: ${BDD_ROOT}
+split: test
+min_height: 10                      # pixels; smaller lights do not count
+classifiers:
+  colour: colour
+  autoware: {name: autoware, params: {model: '${LIGHT_MODELS}/traffic_light_classifier_mobilenetv2_batch_1.onnx'}}
+  cnn: {name: cnn, params: {model: '${LIGHT_MODELS}/light_classifier_bdd.onnx'}}
+detectors:
+  autoware_lights: {name: autoware_lights, params: {model: '${LIGHT_MODELS}/tlr_car_ped_yolox_s_batch_1.onnx'}}
+  rfdetr_small: {name: rfdetr, params: {size: small, threshold: 0.3, lights: true}}
+  rfdetr_small_tiles: {name: rfdetr, params: {size: small, threshold: 0.3, lights: true, tile: 480}}
+  rfdetr_large: {name: rfdetr, params: {size: large, threshold: 0.3, lights: true}}
