@@ -97,6 +97,21 @@ def test_separate_nodes_drive_the_road(stack):
     assert np.sqrt(np.nanmean(np.square(log['loc']))) < 1.0
 
 
+def test_a_slow_simulator_keeps_the_time(stack):
+    """If its steps were shorter than they took, the others would think that the car has driven farther."""
+    nodes, results, spin, _ = stack
+    sim = nodes['sim'].sim
+    fast, calls = sim.lidar, []
+
+    def lidar():
+        calls.append(1)
+        time.sleep(0.25 * (len(calls) % 3 == 0))             # the computer is busy with something else
+        return fast()
+    sim.lidar = lidar
+    assert spin(lambda: results, 30) == ['goal']
+    assert np.sqrt(np.nanmean(np.square(nodes['sim'].log['loc']))) < 1.0
+
+
 def test_the_car_stops_when_the_perception_dies(stack):
     nodes, results, spin, executor = stack
     sim = nodes['sim'].sim

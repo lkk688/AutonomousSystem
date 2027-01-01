@@ -73,7 +73,7 @@ class SimNode(Node):
     def restart(self):
         self.sim, self.running = Simulator(self.scenario, self.seed), False
         self.begin = time.monotonic() + 0.5                # the others forget the previous run first
-        self.command, self.heard, self.lost = None, None, 0
+        self.command, self.heard, self.lost, self.stamp = None, None, 0, None
         self.log = {'gap': [], 'loc': [], 'acc': [], 'lat_acc': [], 'delay': []}
         world, ego = self.world(), self.sim.ego
         start = PoseWithCovarianceStamped(header=world)
@@ -113,20 +113,28 @@ class SimNode(Node):
             self.get_logger().error('No control commands: the car brakes', throttle_duration_sec=2)
         return (-6.0 if silent else self.command.acceleration), self.command.steering_angle
 
+    def elapsed(self, stamp):
+        """Seconds since the last step. The other nodes go by the time stamps, so a step has to be as long as it
+        really took, also on a slow computer. Only after a long break the world has stood still."""
+        last, self.stamp = self.stamp, stamp
+        if last is None:
+            return DT
+        return float(np.clip(stamp.sec - last.sec + (stamp.nanosec - last.nanosec) * 1e-9, 0.01, 1.0))
+
     def tick(self):
-        sim = self.sim
+        sim, world = self.sim, self.world()
         if not self.running:
             self.running = bool(self.ready())
             if not self.running:
                 return
         else:
-            sim.step(*self.drive(), DT)
+            sim.step(*self.drive(), self.elapsed(world.stamp))
             self.record()
             hit, goal = sim.min_gap() <= 0, sim.arrived()
             if hit or not self.free and (goal or sim.t > sim.duration):
                 self.finish('COLLISION' if hit else 'goal' if goal else 'timeout')
                 return
-        world, ego, m = self.world(), sim.ego, sim.measurements()
+        ego, m = sim.ego, sim.measurements()
         sensors = EgoSensors(header=Header(stamp=world.stamp, frame_id='base_link'), speed=float(m['v']),
                              yaw_rate=float(m['yaw_rate']), has_position=m['gnss'] is not None)
         if sensors.has_position:

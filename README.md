@@ -1,13 +1,13 @@
 # myROS2
 
-[![CI](https://github.com/lkk688/myROS2/actions/workflows/ci.yaml/badge.svg)](https://github.com/lkk688/myROS2/actions/workflows/ci.yaml)
+[![CI](https://github.com/lkk688/AutonomousSystem/actions/workflows/ci.yaml/badge.svg)](https://github.com/lkk688/AutonomousSystem/actions/workflows/ci.yaml)
 
 > **New: [ad_stack](src/ad_stack/README.md)**, a modular autonomous-driving stack. Pick the localization, perception, planning and control algorithms in a YAML file and compare them in closed loop.
 
 ## Clone this Repo
 Clone this repo:
 ```bash
-git clone --recurse-submodules https://github.com/lkk688/myROS2.git --remote
+git clone --recurse-submodules https://github.com/lkk688/AutonomousSystem.git --remote
 ```
 The "--remote" option ensures that it will not use the superproject's recorded SHA-1 to update the submodule, but will use the status of the submodule's remote-tracking branch instead. That would avoid the "did not contain xxx" error message.
 
@@ -110,7 +110,7 @@ terminal2$ ros2 multicast send
 
 Clone this repo:
 ```bash
-git clone --recurse-submodules https://github.com/lkk688/myROS2.git
+git clone --recurse-submodules https://github.com/lkk688/AutonomousSystem.git
 cd myROS2
 rosdep install -i --from-path src --rosdistro humble -y
 colcon build --symlink-install
