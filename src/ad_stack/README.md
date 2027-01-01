@@ -414,6 +414,65 @@ Exercises:
 3. Set `max_drift: 10` in `slam`, which disables the consistency check for loops. Can you find a
    dataset where a wrong loop ruins the map?
 
+### Localization with IMU, wheels, GNSS and LiDAR
+
+SLAM alone is not enough to drive: it is 10 Hz and late, and it does not know where it is on Earth. `fusion.py` is an
+error-state Kalman filter. The IMU carries the pose on 100 times per second; wheels, GNSS and LiDAR correct it. A LiDAR
+pose is about 0.1 s old when it is ready, so the filter goes back to that time and computes the rest again.
+
+```bash
+ros2 run ad_stack evaluate_fusion fusion_sim.yaml --jobs 4                 # the table below, no download
+ros2 launch ad_stack fusion.launch.py simulate:=true rviz:=true            # the same drive, live
+ros2 launch ad_stack fusion.launch.py simulate:=true case:="LiDAR, GNSS jumps 5 m" rviz:=true
+# your sensors
+ros2 launch ad_stack fusion.launch.py imu:=/imu/data gnss:=/fix wheel_speed:=/wheel_speed points:=/velodyne_points
+```
+
+| Sensors besides IMU and wheels | RMS error | Largest error |
+|---|---|---|
+| none | 2.22 m | 3.57 m |
+| GNSS, 0.05 m | 0.02 m | 0.06 m |
+| GNSS, 1 m | 1.08 m | 1.74 m |
+| GNSS, 0.05 m, nothing for 60 % of the drive | 0.11 m | 0.21 m |
+| GNSS, 0.05 m, wrong by 5 m for 20 % of the drive | **1.80 m** | 5.31 m |
+| LiDAR | 1.57 m | 2.38 m |
+| LiDAR and GNSS, 0.05 m | 0.05 m | 0.13 m |
+| LiDAR and GNSS, 1 m | 0.78 m | 1.11 m |
+| LiDAR and GNSS with the gap | 0.06 m | 0.10 m |
+| LiDAR and GNSS that is wrong by 5 m | **0.06 m** | 0.14 m |
+| LiDAR and a prior map, no GNSS | 0.01 m | 0.01 m |
+
+One simulated drive of 40 s with a VLP-16, started 0.6 m and 2° off. Without GNSS or a map nothing can correct that
+start, which is most of the 1.57 m. The simulated world is flat, does not change and matches its map exactly: expect
+several centimetres on a road.
+
+How it works:
+
+- **With a prior map** (`map:=map.npy`, from `evaluate_slam --save-map`), LiDAR, GNSS and wheels all correct one filter.
+  Give the first pose with *2D Pose Estimate* in RViz, or drive 3 m with GNSS. GNSS is only used if `origin` in the
+  config says where the map lies.
+- **Without one**, LiDAR builds its own map in the frame `odom`, which is smooth and drifts slowly. GNSS only decides how
+  `odom` lies in `map`. If GNSS and a map under construction corrected the same filter, the heading error of the start
+  would be built into the map and never leave it.
+
+| Topic | Type | |
+|---|---|---|
+| `imu` | `sensor_msgs/Imu` | needed; 100 Hz or more |
+| `wheel_speed` | `geometry_msgs/TwistWithCovarianceStamped` | `linear.x`, m/s |
+| `gnss` | `sensor_msgs/NavSatFix` | its covariance is used |
+| `points` | `sensor_msgs/PointCloud2` | with a time per point; `rig:=` merges several LiDARs |
+| `odom` | `nav_msgs/Odometry` | result, in the frame `map`, 50 Hz; also as transforms `map` → `odom` → `base_link` |
+
+Put the positions of IMU and antenna on **your** car into [fusion_live.yaml](config/fusion_live.yaml). All clocks must
+agree: at 15 m/s, 10 ms are 15 cm. `/diagnostics` reports the gyro offset, rejected measurements and how well LiDAR fits.
+
+Exercises:
+
+1. Set `imu_position` to zero in the `fusion` part only (`fusion: {imu: {position: [0, 0, 0]}}`). Where on the road does the
+   error grow, and why?
+2. GNSS alone believes a jump after 2 seconds (`patience`). Make it larger. What breaks in exchange?
+3. Compare `registration: icp_point`, `icp_plane` and `ndt` in the case `LiDAR, no GNSS`.
+
 ### The MKZ sensor rig
 
 [config/rigs.yaml](config/rigs.yaml) holds the calibrated poses and UDP ports of two vehicles. They

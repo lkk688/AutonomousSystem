@@ -132,6 +132,7 @@ def test_the_car_stops_when_the_perception_dies(tmp_path):
 IDLE = {
     'closed_loop': (['scenario:=pedestrian'], ['closed_loop']),
     'detection': (['config:={tmp}/detection.yaml'], ['detection']),
+    'fusion': (['rig:=mkz_venus'], ['fused_localization']),
     'lanes': (['detector:=classical'], ['lanes']),
     'lidar': ([], ['lidar_perception']),
     'lights': (['config:={tmp}/lights.yaml'], ['traffic_light_recognition']),
@@ -149,8 +150,35 @@ CONFIGS = {
 # ROS ignores parameters with unknown names, so ask the nodes whether the arguments have arrived.
 ARRIVED = {
     'closed_loop': 'Running "pedestrian"',
+    'fusion': 'Waiting for /pandar40/points',
     'slam': 'Waiting for /pandar40/points',
 }
+
+
+def test_fused_localization_follows_a_simulated_drive(tmp_path):
+    """IMU, wheels, GNSS and LiDAR as messages; it starts by itself and stays near the truth."""
+    from nav_msgs.msg import Odometry
+    truth, rows = {}, []
+
+    def seconds(m):
+        return m.header.stamp.sec + m.header.stamp.nanosec * 1e-9
+
+    with Listener(125) as listener, Launch(tmp_path, 125, 'fusion', 'simulate:=true') as run:
+        listener.hear('truth/odom', Odometry, lambda m: truth.update({seconds(m): m.pose.pose.position}))
+        listener.hear('odom', Odometry, lambda m: rows.append((seconds(m), m.pose.pose.position)))
+        assert listener.wait(lambda: len(rows) > 400, 60), run.output()[-3000:]
+        text = run.output()
+    # The origin is the first GNSS position, so compare the way from a common moment.
+    times = sorted(truth)
+    pairs = []
+    for t, p in rows[100:]:
+        k = min(range(len(times)), key=lambda i: abs(times[i] - t))
+        if abs(times[k] - t) < 0.004:
+            q = truth[times[k]]
+            pairs.append((p.x - q.x, p.y - q.y))
+    assert len(pairs) > 50
+    assert max(max(c) - min(c) for c in zip(*pairs)) < 0.8
+    assert not problems(text), '\n'.join(problems(text))
 
 
 def test_every_launch_file_is_tested():

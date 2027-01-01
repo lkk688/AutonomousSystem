@@ -1,0 +1,18 @@
+# ros2 run ad_stack evaluate_fusion fusion_sim.yaml --jobs 4
+# One simulated drive around a block, localized with different sensors. Nothing to download.
+dataset: {name: sim_city, params: {rig: single_vlp16, azimuths: 450}}
+map_dataset: {name: sim_city, params: {rig: single_vlp16, azimuths: 450, lane_offset: 1.0, laps: 1.05, seed: 1}}
+start: [0.5, -0.4, 0, 0, 0, 2]     # error of the first pose: x, y, z in m; roll, pitch, yaw in degrees
+cases:
+  IMU and wheels:            {sensors: {gnss: false, lidar: false}}
+  GNSS 0.05 m:               {sensors: {lidar: false}}
+  GNSS 1 m:                  {sensors: {lidar: false, gnss_noise: 0.5, gnss_wander: 1.0}}
+  GNSS with a gap:           {sensors: {lidar: false, gnss_gap: [0.3, 0.9]}}
+  GNSS that jumps 5 m:       {sensors: {lidar: false, gnss_jump: [0.4, 0.6]}}
+  LiDAR, no GNSS:            {sensors: {gnss: false}}
+  LiDAR, GNSS 0.05 m:        {}
+  LiDAR, GNSS 1 m:           {sensors: {gnss_noise: 0.5, gnss_wander: 1.0}}
+  LiDAR, GNSS with a gap:    {sensors: {gnss_gap: [0.3, 0.9]}}
+  LiDAR, GNSS jumps 5 m:     {sensors: {gnss_jump: [0.4, 0.6]}}
+  LiDAR and map, no GNSS:    {map: true, sensors: {gnss: false}}
+  LiDAR and map, GNSS 1 m:   {map: true, sensors: {gnss_noise: 0.5, gnss_wander: 1.0}}

@@ -25,6 +25,7 @@ setup(
         'console_scripts': [
             'evaluate = ad_stack.evaluate:main',
             'evaluate_slam = ad_stack.evaluate_slam:main',
+            'evaluate_fusion = ad_stack.evaluate_fusion:main',
             'evaluate_detection = ad_stack.evaluate_detection:main',
             'evaluate_surround = ad_stack.evaluate_surround:main',
             'evaluate_lanes = ad_stack.evaluate_lanes:main',
@@ -33,6 +34,8 @@ setup(
             'closed_loop_node = ad_stack.ros.closed_loop_node:main',
             'rig_node = ad_stack.ros.rig_node:main',
             'slam_node = ad_stack.ros.slam_node:main',
+            'fused_localization_node = ad_stack.ros.fused_localization_node:main',
+            'sensor_player = ad_stack.ros.sensor_player:main',
             'detection_node = ad_stack.ros.detection_node:main',
             'kitti_player = ad_stack.ros.kitti_player:main',
             'surround_node = ad_stack.ros.surround_node:main',
