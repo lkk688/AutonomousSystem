@@ -14,6 +14,7 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import signal
 import struct
 import subprocess
@@ -101,6 +102,14 @@ class RemoteModel:
         path = [p for p in os.environ.get('PYTHONPATH', '').split(os.pathsep)
                 if p and os.path.basename(p.rstrip('/')) not in ('site-packages', 'dist-packages')]
         env = {**os.environ, 'PYTHONPATH': os.pathsep.join([root] + path)}
+        # Likewise libraries inside the Python packages of another environment: NVIDIA's images
+        # list those of their own PyTorch.
+        if 'LD_LIBRARY_PATH' in env:
+            python = os.path.abspath(shutil.which(spec['python']) or spec['python'])
+            own = os.path.dirname(os.path.dirname(python)) + os.sep
+            env['LD_LIBRARY_PATH'] = os.pathsep.join(
+                p for p in env['LD_LIBRARY_PATH'].split(os.pathsep) if p.startswith(own)
+                or not {'site-packages', 'dist-packages'} & set(p.split(os.sep)))
         self.name = spec['name']
         self.process = subprocess.Popen(
             [spec['python'], '-m', 'ad_stack.external', str(to_child), str(from_child),

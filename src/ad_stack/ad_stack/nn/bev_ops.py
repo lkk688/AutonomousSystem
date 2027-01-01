@@ -2,6 +2,8 @@
 
 They use only standard PyTorch operations, so they run on every GPU without compiling anything.
 """
+from concurrent.futures import ThreadPoolExecutor
+
 import torch
 
 
@@ -87,7 +89,15 @@ def decode_jpegs(data, sizes, device):
     """JPEG files, one after the other in `data` -> [N, 3, H, W] uint8 RGB on the device."""
     from torchvision.io import ImageReadMode, decode_jpeg
     parts = torch.split(torch.from_numpy(data), [int(s) for s in sizes])
-    return torch.stack(decode_jpeg(list(parts), mode=ImageReadMode.RGB, device=device))
+    try:
+        return torch.stack(decode_jpeg(list(parts), mode=ImageReadMode.RGB, device=device))
+    except RuntimeError as e:
+        if 'nvJPEG' not in str(e):
+            raise
+    # The torchvision packages for ARM (Jetson Thor) cannot decode on the GPU.
+    with ThreadPoolExecutor(len(parts)) as pool:
+        images = list(pool.map(lambda x: decode_jpeg(x, mode=ImageReadMode.RGB), parts))
+    return torch.stack(images).to(device)
 
 
 def load_images(frame, device):

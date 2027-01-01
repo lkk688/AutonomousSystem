@@ -39,6 +39,9 @@ clone spconv https://github.com/traveller59/spconv.git
 git clone -q --depth 1 -c advice.detachedHead=false -b v1.4.0 \
     https://github.com/open-mmlab/mmdetection3d.git mmdetection3d
 
+# cumm does not know the GPU of the Jetson Thor (11.0) yet.
+grep -q '"11.0"' src/cumm/cumm/common.py || sed -i 's/"10.0", "12.0"/"10.0", "11.0", "12.0"/' src/cumm/cumm/common.py
+
 echo "Compiling for GPU architecture $ARCH; logs are in $DIR/*.log"
 export TORCH_CUDA_ARCH_LIST=$ARCH CUMM_CUDA_ARCH_LIST=$ARCH FORCE_CUDA=1 MMCV_WITH_OPS=1
 export CUMM_DISABLE_JIT=1 SPCONV_DISABLE_JIT=1 MAX_JOBS=$(( ($(nproc) + 1) / 2 ))

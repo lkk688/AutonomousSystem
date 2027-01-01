@@ -1,3 +1,4 @@
+import os
 import sys
 
 import numpy as np
@@ -50,8 +51,12 @@ def test_libraries_of_the_parent_do_not_reach_the_child(plugin, tmp_path, monkey
     wrong.mkdir(parents=True)
     (wrong / 'numpy.py').write_text('raise ImportError("numpy for another Python")')
     monkeypatch.setenv('PYTHONPATH', f'{wrong}/:{tmp_path}')
+    own = os.path.dirname(os.path.dirname(sys.executable)) + '/lib/site-packages/own'
+    monkeypatch.setenv('LD_LIBRARY_PATH', f'{wrong}/torch/lib:{own}:/opt/some/lib')
     model = external.build_model({'name': 'toy', 'python': sys.executable}, plugin)
     assert model.run({'points': np.ones((2, 5)), 'scene': 'ok'})['n'] == 2
+    with open(f'/proc/{model.process.pid}/environ') as f:
+        assert f'LD_LIBRARY_PATH={own}:/opt/some/lib' in f.read().split('\0')
     model.close()
 
 

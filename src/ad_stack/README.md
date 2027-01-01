@@ -342,18 +342,22 @@ On ten scenes (399 frames), to compare speed. These scores are not comparable wi
 
 | Model | NDS | mAP | RTX 5080 | Jetson Thor |
 |---|---|---|---|---|
-| `bevfusion_lidar` | 0.613 | 0.488 | 22 ms | - |
-| `bevfusion_fusion` | 0.623 | 0.517 | 55 to 83 ms | - |
+| `bevfusion_lidar` | 0.613 | 0.488 | 22 ms | 121 ms |
+| `bevfusion_fusion` | 0.623 | 0.517 | 55 to 83 ms | 408 ms |
 | CUDA `resnet50int8` | 0.629 | 0.523 | - | **35 ms** |
 | CUDA `resnet50` | 0.631 | 0.524 | - | 42 ms |
 | CUDA `swint` | 0.632 | 0.528 | - | 48 ms |
-| `fshnet` | **0.640** | **0.548** | 87 ms | - |
+| `fshnet` | **0.640** | **0.548** | 87 ms | 388 ms |
 | `sparse4dv3` | 0.502 | 0.355 | 26 ms | 101 ms |
 | `sparsedrive` | 0.474 | 0.316 | 64 ms | 295 ms |
-| `diffusiondrive` | 0.474 | 0.312 | 70 ms | - |
+| `diffusiondrive` | 0.474 | 0.312 | 70 ms | 347 ms |
+| `streampetr` | 0.521 | 0.345 | 50 ms | 160 ms |
+| `petr` | 0.368 | 0.294 | 50 ms | 204 ms |
 
 Times of the sparse models are without decoding JPEG files. The Thor ran in its 120 W mode without
-`jetson_clocks`.
+`jetson_clocks`. BEVFusion, `fshnet`, `diffusiondrive`, `streampetr` and `petr` were scored on both machines
+and agree within 0.002. On the Thor, NVIDIA's `swint` version of BEVFusion is six to eight times as fast
+as the PyTorch one.
 
 **Mind the frame rate of models with memory.** Sparse4D and its relatives were trained on frames
 0.5 s apart. Feeding every frame of a 10 Hz sensor into the memory ruins them. With
@@ -452,10 +456,14 @@ the flat-road assumption costs precision, so they are at a disadvantage here. Th
 limited by design: `ultrafast` and `clrnet` report at most four lines, and the map also contains
 lines without paint. MapTRv2 was trained on nuScenes.
 
+The times above are from runs that alternate between all five models. Alone, on a Jetson Thor: `clrnet_r18` 8 ms,
+`clrnet_dla34` 10 ms, `clrernet_dla34` 11 ms, `classical` 11 ms, `yolopv2` 21 ms, `ultrafast_r18`
+33 ms and `ultrafast_r34` 34 ms.
+
 | Live, one or six cameras at 12 Hz | Output rate | Delay |
 |---|---|---|
 | RTX 5080, `lane_node`, any detector | 12 Hz | 35 to 45 ms |
-| Jetson Thor, `lane_node` with `clrernet` | 12 Hz | 23 ms |
+| Jetson Thor, `lane_node`, any detector | 12 Hz | 23 to 50 ms |
 | RTX 5080, `maptrv2` | 20 Hz | 38 ms |
 | Jetson Thor, `maptrv2` | 10 Hz | 141 ms |
 
@@ -529,7 +537,7 @@ Worth knowing:
   variants that it has no memory for.
 - Isaac ROS was not tried here. Its releases for JetPack 6 use ROS 2 Humble.
 
-### BEVFusion on an RTX 5080
+### BEVFusion on an RTX 5080 or a Jetson Thor
 
 ```bash
 bash scripts/setup_mmdet3d.sh ~/bevfusion     # no root needed; compiles for the GPU of this machine
@@ -537,6 +545,10 @@ bash scripts/setup_mmdet3d.sh ~/bevfusion     # no root needed; compiles for the
 
 The script needs a CUDA toolkit with the same version as PyTorch (13.0 by default) and prints the
 two variables to set. It covers the BEVFusion models that are published with MMDetection3D.
+
+On a Jetson Thor with JetPack 7.1 it runs unchanged on the host and takes 13 minutes. To use it from the
+`myros2:thor` container, mount the folder at the same path: `-v ~/bevfusion:$HOME/bevfusion`. The
+torchvision package for ARM has no GPU decoder for JPEG, so the images are decoded on the CPU there.
 
 Time per frame on an RTX 5080, from raw images and points to boxes (median of 40 frames):
 
@@ -589,6 +601,12 @@ Replay of a nuScenes scene with a 20 Hz LiDAR:
 | RTX 5080 | `maptrv2` | 20 Hz | 38 / 39 ms |
 | Jetson Thor | `maptrv2` | 10 Hz | 141 / 158 ms |
 | Jetson Thor | `cuda_bevfusion` | 12 Hz | 146 / 175 ms |
+| Jetson Thor | `streampetr` | 7 Hz | 163 / 193 ms |
+| Jetson Thor | `bevfusion_lidar` | 7 Hz | 160 / 185 ms |
+| Jetson Thor | `petr` | 6 Hz | 213 / 245 ms |
+| Jetson Thor | `bevfusion_fusion` | 3 Hz | 382 / 424 ms |
+| Jetson Thor | `diffusiondrive` | 3 Hz | 423 / 483 ms |
+| Jetson Thor | `fshnet` | 3 Hz | 461 / 490 ms |
 | Jetson Thor | `sparse4dv3`, `image_backend:=isaac` | 7 Hz | 184 / 206 ms |
 | Jetson Thor | `sparsedrive`, `image_backend:=isaac` | 3 Hz | 411 / 465 ms |
 | Jetson Orin Nano | `cuda_bevfusion` | 4 Hz | 309 / 335 ms |
