@@ -88,7 +88,7 @@ class Lattice:
         # Keep a short tail behind the rear axle so projections stay well defined.
         back = np.arange(-4.0, 0, 0.5)
         tail = d0 + slope * back
-        if self.prev is not None:
+        if on_plan:                # after a restart the old plan would leave a step here
             tail = np.interp(s0 + back, *self.prev, left=tail[0])
         s, d = np.r_[s0 + back, s], np.r_[tail, d]
         self.prev = (s, d)
@@ -136,7 +136,7 @@ def half_extents(o, yaw):
 
 
 def blocked_intervals(ego, path, objects, times, margin, slack=0.0):
-    """Yields (time index, lo, hi, speed along path): distances ahead of the ego rear axle
+    """Yields (time index, lo, hi, speed along path, object): distances ahead of the ego rear axle
     that would touch an object within `slack` seconds of that time.
     """
     s0, _ = path.project(ego.x, ego.y)
@@ -151,7 +151,7 @@ def blocked_intervals(ego, path, objects, times, margin, slack=0.0):
             v_lat = -vx * np.sin(yaw) + vy * np.cos(yaw)
             half_l, half_w = half_l + abs(v_lon) * slack, half_w + abs(v_lat) * slack
             if abs(do) < half_w + WIDTH / 2 + margin and so + half_l > s0 - REAR:
-                yield (k, so - half_l - FRONT - s0, so + half_l + REAR - s0, v_lon)
+                yield (k, so - half_l - FRONT - s0, so + half_l + REAR - s0, v_lon, o)
 
 
 @register('speed_planner', 'cruise')
@@ -169,15 +169,17 @@ class Cruise:
 class Idm:
     """Intelligent Driver Model (Treiber et al., 2000): reacts to what is in the path now."""
 
-    def __init__(self, a_max=1.8, b=2.5, headway=1.4, min_gap=3.0, margin=0.3):
+    def __init__(self, a_max=1.8, b=2.5, headway=1.4, min_gap=3.0, margin=0.3, line_gap=1.0):
         self.a, self.b, self.T, self.s0, self.margin = a_max, b, headway, min_gap, margin
+        self.line_gap = line_gap                          # to a stop line, see decision.py
 
     def plan(self, ego, path, objects, target_speed):
         acc = self.a * (1 - (ego.v / max(target_speed, 0.1)) ** 4)
-        for _, lo, _, vo in blocked_intervals(ego, path, objects, [0.0], self.margin):
+        for _, lo, _, vo, o in blocked_intervals(ego, path, objects, [0.0], self.margin):
             gap = max(lo, 0.1)
-            want = self.s0 + max(0, ego.v * self.T
-                                 + ego.v * (ego.v - vo) / (2 * np.sqrt(self.a * self.b)))
+            s0 = self.line_gap if o.label == 'stop' else self.s0
+            want = s0 + max(0, ego.v * self.T
+                            + ego.v * (ego.v - vo) / (2 * np.sqrt(self.a * self.b)))
             free = 1 - (ego.v / max(target_speed, 0.1)) ** 4
             acc = min(acc, self.a * (free - (want / gap) ** 2))
         acc = float(np.clip(acc, -7.0, self.a))
@@ -193,11 +195,11 @@ class StDp:
 
     DT, DV, DS = 0.5, 0.5, 0.125
 
-    def __init__(self, horizon=5.0, max_speed=20.0, standoff=5.0, margin=0.4,
+    def __init__(self, horizon=5.0, max_speed=20.0, standoff=5.0, margin=0.4, line_gap=1.5,
                  w_speed=0.5, w_accel=1.0, w_near=200.0):
         self.nt, self.nv = int(horizon / self.DT), int(max_speed / self.DV) + 1
         self.ns = int(horizon * max_speed / self.DS) + 1
-        self.standoff, self.margin = standoff, margin
+        self.standoff, self.margin, self.line_gap = standoff, margin, line_gap
         self.w_speed, self.w_accel, self.w_near = w_speed, w_accel, w_near
         self.steps = np.arange(-7, 3)                     # DV / DT = 1, so -7 .. +2 m/s^2
         self.keep_graph = False           # True: remember the graph of the last cycle, to draw it
@@ -207,10 +209,11 @@ class StDp:
         times = np.arange(1, self.nt + 1) * self.DT
         station = np.arange(self.ns) * self.DS
         penalty = np.zeros((self.nt, self.ns))
-        for k, lo, hi, _ in blocked_intervals(ego, path, objects, times, self.margin,
+        for k, lo, hi, _, o in blocked_intervals(ego, path, objects, times, self.margin,
                                                 self.DT / 2):
             # Grows towards the obstacle; a constant penalty would let the vehicle creep.
-            depth = np.clip((station - lo) / self.standoff + 1, 0, 1)
+            standoff = self.line_gap if o.label == 'stop' else self.standoff
+            depth = np.clip((station - lo) / standoff + 1, 0, 1)
             penalty[k] += self.w_near * depth * (station < hi + 0.5)
             penalty[k][(station > lo) & (station < hi)] = np.inf
 

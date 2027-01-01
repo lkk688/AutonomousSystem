@@ -2,6 +2,8 @@
 
   simulator or player -> localization -> perception -> tracking -> planning -> control -> simulator
 
+With config:=town.yaml there is a map: choose a goal with "2D Goal Pose" in RViz, and routing finds the way.
+
 With source:=nuscenes the recorded car does not obey: the stack only shows what it would do.
 """
 from ad_stack.ros.rviz import rviz
@@ -14,7 +16,7 @@ ARGUMENTS = {
     'source': ('sim', 'sim, nuscenes, or none for real sensors or a rosbag'),
     'perception': ('lidar', 'lidar (clustering), detection (KITTI networks) or surround'),
     'config': ('full_stack.yaml', 'Algorithms of every node, and the scenarios'),
-    'scenario': ('parked_car', 'For source:=sim'),
+    'scenario': ('', 'For source:=sim; default: the first one in the config'),
     'seed': ('0', 'For source:=sim: noise of the sensors'),
     'loop': ('true', 'Repeat; false ends the launch after one run'),
     'scene': ('0', 'For source:=nuscenes: name or number'),
@@ -58,7 +60,7 @@ def nodes(context):
     else:
         out.append(node('surround_node', {'model': a['model']}, detect,
                         remap=cloud + [('plan', 'model_plan')]))
-    out += [node('tracking_node', config), node('planning_node', config), node('control_node', config)]
+    out += [node(f'{n}_node', config) for n in ('tracking', 'routing', 'planning', 'control')]
     frame = a['frame'] or ('odom' if a['source'] == 'nuscenes' else 'map')
     return out + [e for e in rviz('stack', frame, ['points']) if isinstance(e, Node)]
 

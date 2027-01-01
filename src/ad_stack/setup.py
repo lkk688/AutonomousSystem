@@ -39,6 +39,7 @@ setup(
             'localization_node = ad_stack.ros.localization_node:main',
             'tracking_node = ad_stack.ros.tracking_node:main',
             'planning_node = ad_stack.ros.planning_node:main',
+            'routing_node = ad_stack.ros.routing_node:main',
             'control_node = ad_stack.ros.control_node:main',
             'overlay_node = ad_stack.ros.overlay_node:main',
             'lane_node = ad_stack.ros.lane_node:main',

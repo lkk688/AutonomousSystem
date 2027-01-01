@@ -15,13 +15,13 @@ from vision_msgs.msg import Detection3DArray
 from visualization_msgs.msg import MarkerArray
 
 from ..draw import st_image
-from ..evaluate import DT, load_config
+from ..evaluate import DT, load_config, start_route
 from ..geometry import LIDAR_HEIGHT, ego_box
 from ..modules.control import tracking_error
 from ..pipeline import Pipeline
 from ..simulator import Simulator
-from .convert import (detections_msg, image_msg, marker_msg, path_msg, planner_markers, quaternion,
-                      road_markers, tf_broadcaster)
+from .convert import (decision_markers, detections_msg, image_msg, map_markers, marker_msg, path_msg,
+                      planner_markers, quaternion, road_markers, tf_broadcaster)
 from .debug import Monitor
 
 
@@ -54,21 +54,20 @@ class ClosedLoopNode(Node):
     def restart(self):
         self.sim = Simulator(self.scenario)
         self.pipe = Pipeline(self.cfg.get('stack') or {}, self.sim.ref, self.sim.target_speed,
-                             self.sim.ego, self.cfg.get('plugins') or ())
+                             self.sim.ego, self.cfg.get('plugins') or (), start_route(self.sim))
         if hasattr(self.pipe.speed_planner, 'keep_graph'):
             self.pipe.speed_planner.keep_graph = True
 
     def tick(self):
         sim = self.sim
-        s, _ = sim.ref.project(sim.ego.x, sim.ego.y)
-        if s > sim.ref.length - 10 or sim.t > sim.duration or sim.min_gap() <= 0:
+        if sim.arrived() or sim.t > sim.duration or sim.min_gap() <= 0:
             why = 'collision' if sim.min_gap() <= 0 else 'finished'
             self.get_logger().info(f'Run {why} at t={sim.t:.1f} s, restarting')
             self.restart()
             sim = self.sim
 
         points = sim.lidar()
-        out = self.pipe.step(DT, sim.measurements(), points, sim.boxes())
+        out = self.pipe.step(DT, sim.measurements(), points, sim.boxes(), sim.signals())
 
         stamp = self.get_clock().now().to_msg()
         world = Header(stamp=stamp, frame_id='map')
@@ -103,11 +102,12 @@ class ClosedLoopNode(Node):
         sim, pipe, ego = self.sim, self.pipe, out['ego']
         self.truth_pub.publish(marker_msg(sim.boxes(), world, z=0.8, color=(1.0, 1.0, 1.0), alpha=0.25,
                                           ns='truth', notes=False))
-        self.road_pub.publish(road_markers(sim.ref, world))
+        self.road_pub.publish(map_markers(sim.map, world) if sim.map else road_markers(sim.ref, world))
         path_planner = pipe.path_planner
-        self.planner_pub.publish(planner_markers(
-            getattr(path_planner, 'candidates', ()), getattr(path_planner, 'last', None),
-            out['objects'], world))
+        markers = planner_markers(getattr(path_planner, 'candidates', ()), getattr(path_planner, 'last', None),
+                                  out['objects'], world)
+        markers.markers += decision_markers(out['decision'], ego, sim.map, sim.signals(), world)
+        self.planner_pub.publish(markers)
         graph = getattr(pipe.speed_planner, 'graph', None)
         if graph is not None and self.graph_pub.get_subscription_count():
             self.graph_pub.publish(image_msg(st_image(graph, ego.v), world))

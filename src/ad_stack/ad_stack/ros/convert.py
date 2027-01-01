@@ -12,6 +12,7 @@ from vision_msgs.msg import Detection3D, Detection3DArray, ObjectHypothesisWithP
 from visualization_msgs.msg import Marker, MarkerArray
 
 from .. import se3
+from ..road_map import side_lines, stop_line
 
 COLORS = {'Car': (0.1, 0.8, 0.3), 'Pedestrian': (0.95, 0.3, 0.2), 'Cyclist': (0.2, 0.5, 1.0),
           'car': (0.1, 0.8, 0.3), 'pedestrian': (0.95, 0.3, 0.2), 'bicycle': (0.2, 0.5, 1.0),
@@ -229,3 +230,64 @@ def image_msg(image, header):
     h, w = image.shape[:2]
     return Image(header=header, height=h, width=w, encoding='rgb8', step=3 * w,
                  data=image.tobytes())
+
+
+LIGHT_COLORS = {'red': (1.0, 0.1, 0.1), 'yellow': (1.0, 0.8, 0.0), 'green': (0.1, 1.0, 0.2),
+                'unknown': (0.5, 0.5, 0.5)}
+
+
+def map_markers(road_map, header):
+    """Edges of the lanes, stop lines and crosswalks."""
+    out, white, yellow = [], (0.75, 0.75, 0.75), (0.85, 0.65, 0.1)
+    for i, lane in enumerate(road_map.lanes.values()):
+        if lane.junction:
+            s = np.arange(0, lane.path.length, 1.5)
+            out.append(strip(header, 'junction', i, lane.path.to_xy(s, np.zeros(len(s))), (0.4, 0.45, 0.5),
+                             0.08, dashed=True))
+            continue
+        left, right = side_lines(lane)
+        beside = road_map.beside[lane.name]
+        out.append(strip(header, 'road', 2 * i, left[::4] if 'left' in beside else left,
+                         white if 'left' in beside else yellow, 0.12, dashed='left' in beside))
+        if 'right' not in beside:
+            out.append(strip(header, 'road', 2 * i + 1, right, white, 0.12))
+        if lane.light or lane.stop_sign or lane.minor:
+            out.append(strip(header, 'stop_line', i, stop_line(lane),
+                             (0.9, 0.3, 0.3) if lane.stop_sign else (0.95, 0.95, 0.95), 0.4,
+                             dashed=False))
+    for i, walk in enumerate(road_map.crosswalks):
+        axis = (walk.end - walk.start) / np.linalg.norm(walk.end - walk.start)
+        side = np.array([-axis[1], axis[0]]) * walk.width / 2
+        for k, u in enumerate(np.arange(0.5, np.linalg.norm(walk.end - walk.start), 1.2)):
+            at = walk.start + axis * u
+            out.append(strip(header, 'crosswalk', 100 * i + k, [at - side, at + side],
+                             (0.9, 0.9, 0.9), 0.5))
+    return MarkerArray(markers=out)
+
+
+def decision_markers(decision, ego, road_map, signals, header):
+    """What the decision is based on: lights, walls at the stops, and the reason above the car."""
+    out = []
+
+    def add(ns, number, kind, xyz, size, color, text='', yaw=0.0):
+        m = Marker(header=header, ns=ns, id=number, type=kind, text=text)
+        m.pose.position = Point(**{k: float(v) for k, v in zip('xyz', xyz)})
+        m.pose.orientation = quaternion(yaw)
+        m.scale.x, m.scale.y, m.scale.z = (float(v) for v in size)
+        m.color = ColorRGBA(r=color[0], g=color[1], b=color[2], a=0.55 if ns == 'stops' else 1.0)
+        out.append(m)
+    for i, lane in enumerate(road_map.lanes.values() if road_map else ()):
+        if lane.light:
+            x, y = lane.path.xy[-1]
+            add('lights', i, Marker.SPHERE, (x, y, 4.0), (1.2, 1.2, 1.2),
+                LIGHT_COLORS[signals.get(lane.light, 'unknown')])
+    for i, ((_, reason), wall) in enumerate(zip(decision.stops, decision.walls())):
+        if np.hypot(wall.x - ego.x, wall.y - ego.y) < 60:
+            add('stops', i, Marker.CUBE, (wall.x, wall.y, 1.0), (0.3, 3.3, 2.0), (1.0, 0.2, 0.2),
+                yaw=wall.yaw)
+            add('stop_reasons', i, Marker.TEXT_VIEW_FACING, (wall.x, wall.y, 2.6 + 1.1 * i), (0, 0, 1.0),
+                (1.0, 0.6, 0.6), reason)
+    say = decision.reason + (f' [{decision.indicator}]' if decision.indicator else '')
+    if say:
+        add('reason', 0, Marker.TEXT_VIEW_FACING, (ego.x, ego.y, 4.0), (0, 0, 1.0), (1.0, 1.0, 0.6), say)
+    return out

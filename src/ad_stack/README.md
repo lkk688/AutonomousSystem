@@ -119,8 +119,8 @@ For a Jetson without a screen, run RViz on another computer in the same network 
    `st_dp` slows down early?
 2. `compare_perception.yaml`: why does `height_threshold` crash on the slope?
 3. Set `localization: dead_reckoning` in `full_stack.yaml`. Which metric fails first?
-4. Run `parked_car` with `--seeds 20`. In some runs the car stops behind the obstacle and
-   cannot get out. Find out why and improve `lattice`.
+4. Run `parked_car` with `--seeds 20` and smaller values of `margin` and `comfort` in `lattice`. When does the
+   car touch the obstacle, and when does it stop behind it?
 
 ## The stack as separate nodes
 
@@ -134,7 +134,7 @@ ros2 launch ad_stack stack.launch.py scenario:=pedestrian rviz:=true
 ```
 sim_node --ego_sensors--> localization_node --odom---------------+------------------+
          --points-------> lidar_node --objects--> tracking_node --tracks--> planning_node --plan--> control_node
-         --route-------------------------------------------------^
+         --route, traffic_lights---------------------------------^
          <--control_command-------------------------------------------------------------------------+
 ```
 
@@ -184,6 +184,74 @@ Exercises:
    actuators before steering. Does `track_rms_m` improve?
 3. `lane_follow` still treats a pedestrian on the kerb as standing. Write a prediction that assumes the
    worst, and measure how much slower the car gets.
+
+## Map, routing and traffic rules
+
+`town.yaml` is a small town with traffic lights, an all-way stop, a side road, a crosswalk and other drivers.
+
+```bash
+ros2 run ad_stack evaluate town.yaml                     # all scenarios, one table
+ros2 launch ad_stack stack.launch.py config:=town.yaml scenario:=left_turn rviz:=true
+```
+
+Choose a goal with **2D Goal Pose** in RViz while the car drives: `routing_node` finds the way and the car goes
+there. The arrow sets the direction, and so the side of the road.
+
+- **Map** (`town_map.yaml`, `road_map.py`): a lane is one line, `[x, y, heading]` of its start and its end.
+  Which lanes connect, lie side by side or cross, and who gives way, is worked out from that.
+- **Routing**: the cheapest way over the lanes (Dijkstra); a lane change costs as much as 30 m.
+- **Decision** (`modules/decision.py`): a rule does not brake, it puts a wall across the road, and the speed
+  planner stops there. So each rule works with each speed planner. RViz shows the walls in red and, above the
+  car, what it reacts to.
+- **Lights** come from the simulator (`traffic_lights`); nothing here recognizes them in images yet. A light that
+  nobody reports counts as red.
+
+| Rule | What it does | Without it |
+|---|---|---|
+| `traffic_light` | stops at red, and at yellow if that is possible without braking hard | `red_light`: runs the light |
+| `stop_sign` | stops, waits 2 s, lets those go who came first | `all_way_stop`: runs the sign |
+| `give_way` | left turns and side roads wait for a gap | `side_road`: brakes with 7 m/s² in the junction |
+| `crosswalk` | waits for people on the crosswalk or about to enter it | `crosswalk`: passes 1.6 m in front of them |
+| `keep_clear` | does not enter a junction without room behind it | `blocked_exit`: drives in and waits there |
+| `lane_change` | changes lanes for the route and to pass a standing car | `broken_down`: waits forever |
+| `destination` | stops at the goal | |
+
+`violations` in the table comes from a referee in the simulator that knows nothing about the decision module:
+`red light`, `stop sign`, `crosswalk`, `wrong lane`, `speeding`, `blocks junction`, and `cut in` when another
+driver has to brake hard. Switch rules off or add your own (`@register('rule', ...)`) in the YAML file:
+
+```yaml
+decision: {name: rules, params: {rules: [traffic_light, stop_sign, my_rule]}}
+```
+
+Ten scenarios with five noise seeds each, all without collision or violation:
+
+| | Reached the goal | Hardest braking, mean (worst) |
+|---|---|---|
+| `town.yaml`: true objects, `st_dp` | 50 of 50 | 2.8 (4.9) m/s² |
+| `speed_planner: idm` | 50 of 50 | 2.6 (5.3) m/s² |
+| `perception: lidar` | 50 of 50 | 3.8 (7.0) m/s² |
+
+Clustering sees cars only from about 40 m on and sometimes loses them for a moment, so the car brakes later and
+harder.
+
+- `prediction: lane_map` expects others to follow their lane and to stop at a red light or a stop sign.
+  In these scenarios the results are the same as with `constant_velocity`.
+- `localization: ekf_bias` estimates the offset of the gyro. With `ekf` the heading drifts at a long red light,
+  because GNSS tells nothing about the heading of a car that stands; one run ended in the wrong lane.
+- `compare_rules.yaml` runs every scenario with and without rules.
+
+Limits: lanes only, no areas such as parking lots; no turning on red; a lane change that has begun is not
+cancelled; a yellow light 23 m ahead at 10 m/s makes `st_dp` brake with 5 m/s² where 2.2 would do, because it
+plans only 5 s ahead.
+
+Exercises:
+
+1. Remove one rule at a time in `town.yaml`. Which scenarios change, and which violations appear?
+2. `give_way` waits at the stop line. Drivers usually roll into the junction and wait there for a gap in the
+   oncoming traffic. Add that, and measure the time in `left_turn`.
+3. Cancel a lane change when a fast car appears from behind.
+4. Draw a roundabout in a map of your own. Which rules still work?
 
 ## LiDAR odometry, SLAM and map localization
 

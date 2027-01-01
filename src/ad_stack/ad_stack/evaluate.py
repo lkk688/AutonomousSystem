@@ -14,6 +14,7 @@ import yaml
 from . import modules  # noqa: F401
 from .pipeline import Pipeline
 from .registry import available, load_plugins
+from .road_map import RoadMap, Route
 from .simulator import Simulator
 
 DT = 0.1
@@ -31,11 +32,28 @@ def load_config_file(path):
         return yaml.safe_load(f)
 
 
+def _beside(path, name):
+    beside = os.path.join(os.path.dirname(path), name)
+    return beside if os.path.exists(beside) else name
+
+
 def load_config(path):
     cfg = load_config_file(path)
+    if cfg.get('include'):                                # start from another file next to this one
+        cfg = {**load_config_file(_beside(path, cfg['include'])), **cfg}
     if not cfg.get('scenarios'):
         raise ValueError(f'{path}: "scenarios" is missing or empty')
+    if cfg.get('map'):
+        road_map = RoadMap(load_config_file(_beside(path, cfg['map'])))
+        cfg['road_map'] = road_map
+        for scenario in cfg['scenarios'].values():
+            scenario['map'] = road_map
     return cfg
+
+
+def start_route(sim):
+    """The route of a simulated scenario for the stack, or None if it is a single road."""
+    return Route(sim.map, sim.route.lanes, sim.route.goal_s) if sim.map else None
 
 
 def combinations(cfg):
@@ -49,15 +67,15 @@ def combinations(cfg):
 def run(scenario, stack, seed=0, plugins=(), on_step=None):
     """Simulate one closed-loop run and return its metrics."""
     sim = Simulator(scenario, seed)
-    pipe = Pipeline(stack, sim.ref, sim.target_speed, sim.ego, plugins)
+    pipe = Pipeline(stack, sim.ref, sim.target_speed, sim.ego, plugins, start_route(sim))
     s_start = sim.ref.project(sim.ego.x, sim.ego.y)[0]
-    s_goal = sim.ref.length - 10.0
+    s_goal = sim.ref.length - 10.0 - 5.0 * bool(sim.map)
     log = {k: [] for k in ('gap', 'cte', 'loc', 'acc', 'lat_acc', 'seen', 'vel')}
     s = s_start
-    while sim.t < sim.duration and s < s_goal:
+    while sim.t < sim.duration and not sim.arrived():
         truth = sim.boxes()
         points = sim.lidar() if pipe.detector else None
-        out = pipe.step(DT, sim.measurements(), points, truth)
+        out = pipe.step(DT, sim.measurements(), points, truth, sim.signals())
         if on_step:
             on_step(sim, out, points)
 
@@ -84,6 +102,7 @@ def run(scenario, stack, seed=0, plugins=(), on_step=None):
     collided = log['gap'][-1] <= 0
     row = {
         'result': 'COLLISION' if collided else 'goal' if s >= s_goal else 'timeout',
+        'violations': '+'.join(sim.violations) or '-',
         'progress_%': 100 * min(1.0, (s - s_start) / (s_goal - s_start)),
         'time_s': sim.t,
         'min_gap_m': min(log['gap']),
@@ -94,7 +113,7 @@ def run(scenario, stack, seed=0, plugins=(), on_step=None):
         'min_acc': min(log['acc']),
         'max_lat_acc': max(log['lat_acc']),
     }
-    for stage in ('perception', 'path', 'speed', 'control'):
+    for stage in ('perception', 'decision', 'path', 'speed', 'control'):
         row[f'{stage}_ms'] = float(np.mean(pipe.runtime[stage]))
     return row
 
@@ -107,10 +126,13 @@ def _name(value):
 
 
 def average(rows):
-    """Average numeric metrics over seeds; report the worst result."""
+    """Average numeric metrics over seeds; report the worst result and every violation."""
     order = ['goal', 'timeout', 'COLLISION']
-    out = {k: float(np.mean([r[k] for r in rows])) for k in rows[0] if k != 'result'}
-    return {'result': max((r['result'] for r in rows), key=order.index), **out}
+    out = {k: float(np.mean([r[k] for r in rows])) for k in rows[0]
+           if not isinstance(rows[0][k], str)}
+    broken = dict.fromkeys(v for r in rows for v in r['violations'].split('+') if v != '-')
+    return {'result': max((r['result'] for r in rows), key=order.index),
+            'violations': '+'.join(broken) or '-', **out}
 
 
 def evaluate(cfg, seeds=1):

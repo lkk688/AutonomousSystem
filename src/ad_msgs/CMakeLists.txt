@@ -13,6 +13,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/Route.msg"
   "msg/TrackedObject.msg"
   "msg/TrackedObjects.msg"
+  "msg/TrafficLight.msg"
+  "msg/TrafficLights.msg"
   DEPENDENCIES geometry_msgs std_msgs
 )
 

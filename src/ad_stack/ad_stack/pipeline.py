@@ -1,4 +1,5 @@
-"""Connects the configured modules: localization -> perception -> prediction -> planning -> control."""
+"""Connects the configured modules:
+localization -> perception -> prediction -> decision -> planning -> control."""
 import time
 from collections import defaultdict
 from dataclasses import replace
@@ -17,11 +18,36 @@ DEFAULT_STACK = {
     'clustering': 'grid',
     'tracker': 'kalman',
     'prediction': 'constant_velocity',
+    'decision': 'none',              # traffic rules: 'rules'
     'path_planner': 'lattice',
     'speed_planner': 'st_dp',
     'lateral': 'lqr',
     'longitudinal': 'pid',
 }
+
+
+class Planner:
+    """Prediction, decision and planning for one route."""
+
+    def __init__(self, stack, ref, target_speed, route=None, timed=None):
+        for name in ('prediction', 'decision', 'path_planner', 'speed_planner'):
+            setattr(self, name, build(name, stack[name]))
+        if hasattr(self.prediction, 'road_map') and route is not None:
+            self.prediction.road_map = route.map
+        self.decision.start(ref, target_speed, route)
+        self.decided, self.ref = None, ref
+        self._timed = timed or (lambda stage, fn, *args: fn(*args))
+
+    def step(self, t, ego, objects, signals=None):
+        """Returns objects with their prediction, path, acceleration and speed."""
+        self.prediction.signals = signals or {}
+        objects = self._timed('prediction', self.prediction.predict, objects, self.ref)
+        self.decided = self._timed('decision', self.decision.decide, t, ego, objects, signals)
+        self.ref = self.decided.path
+        path = self._timed('path', self.path_planner.plan, ego, self.ref, objects)
+        acc, speed = self._timed('speed', self.speed_planner.plan, ego, path,
+                                 objects + self.decided.walls(), self.decided.speed)
+        return objects, path, acc, speed
 
 
 def to_world(boxes, ego):
@@ -34,7 +60,7 @@ def to_world(boxes, ego):
 
 
 class Pipeline:
-    def __init__(self, stack, ref, target_speed, initial_state, plugins=()):
+    def __init__(self, stack, ref, target_speed, initial_state, plugins=(), route=None):
         load_plugins(plugins)
         unknown = set(stack) - set(DEFAULT_STACK)
         if unknown:
@@ -43,13 +69,13 @@ class Pipeline:
         stack = {**DEFAULT_STACK, **stack}
         if stack['perception'] not in ('lidar', 'oracle'):
             raise ValueError("perception must be 'lidar' or 'oracle'")
-        self.ref, self.target_speed = ref, target_speed
         self.detector = LidarDetector(stack) if stack['perception'] == 'lidar' else None
-        for name in ('localization', 'tracker', 'prediction', 'path_planner', 'speed_planner',
-                     'lateral', 'longitudinal'):
+        for name in ('localization', 'tracker', 'lateral', 'longitudinal'):
             setattr(self, name, build(name, stack[name]))
         self.localization.reset(initial_state)
-        self.runtime = defaultdict(list)                  # stage -> list of milliseconds
+        self.runtime, self.t = defaultdict(list), 0.0     # stage -> list of milliseconds
+        self.planner = Planner(stack, ref, target_speed, route, self._timed)
+        self.path_planner, self.speed_planner = self.planner.path_planner, self.planner.speed_planner
 
     def _timed(self, stage, fn, *args):
         t0 = time.perf_counter()
@@ -62,16 +88,14 @@ class Pipeline:
             return truth
         return self.tracker.update(to_world(self.detector.detect(points), ego), dt)
 
-    def step(self, dt, meas, points, truth):
+    def step(self, dt, meas, points, truth, signals=None):
+        self.t += dt
         ego = self._timed('localization', self.localization.step, dt, meas)
         objects = self._timed('perception', self._perceive, ego, points, truth, dt)
-        objects = self._timed('prediction', self.prediction.predict, objects, self.ref)
-        path = self._timed('path', self.path_planner.plan, ego, self.ref, objects)
-        acc, speed = self._timed('speed', self.speed_planner.plan, ego, path, objects,
-                                 self.target_speed)
+        objects, path, acc, speed = self.planner.step(self.t, ego, objects, signals)
         steer = self._timed('control', self.lateral.steer, ego, path, dt)
         acc = self.longitudinal.accel(ego, acc, speed, dt)
         if not np.isfinite([acc, steer]).all():
             raise FloatingPointError('controller produced a non-finite command')
         return {'ego': ego, 'objects': objects, 'path': path, 'accel': acc, 'steer': steer,
-                'speed': speed}
+                'speed': speed, 'decision': self.planner.decided}

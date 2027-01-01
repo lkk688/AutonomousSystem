@@ -1,0 +1,73 @@
+# Junctions, lights, other drivers and lane changes on a map.
+map: town_map.yaml
+stack:
+  localization: ekf_bias         # ekf turns away at long red lights: the gyro has an offset
+  perception: oracle             # lidar also works; the lights always come from the simulator
+  prediction: lane_map           # constant_velocity | lane_follow | lane_map
+  decision: rules                # none: ignore the traffic rules
+  path_planner: {name: lattice, params: {offsets: [-0.4, 0.0, 0.4]}}   # stay in the lane
+  speed_planner: st_dp
+  lateral: lqr
+  longitudinal: pid
+
+# route: lane and distance along it, for the start and the goal.
+# agents: drivers follow their lanes, obey the rules and keep their distance; `crosswalk` is a pedestrian.
+# light_offset: seconds the lights are ahead. Main road green 0-12 s of 30, side road 16-26 s.
+scenarios:
+  red_light:
+    route: {from: [west_e_right, 30], to: [mid_e_right, 60]}
+    light_offset: 14
+    agents:
+      - {lanes: [a_north_in, a_s_straight, a_south_out], s: 40}
+      - {lanes: [a_south_in, a_n_straight, a_north_out], s: 30}
+  yellow_light:
+    route: {from: [west_e_right, 60], to: [mid_e_right, 60]}
+    light_offset: 7
+  left_turn:                     # across oncoming traffic
+    route: {from: [west_e_left, 60], to: [a_north_out, 60]}
+    light_offset: 24
+    agents:
+      - {lanes: [mid_w_left, a_w_straight_left, west_w_left], s: 85}
+      - {lanes: [mid_w_right, a_w_straight_right, west_w_right], s: 65}
+  blocked_exit:                  # a green light, but no room behind the junction
+    route: {from: [west_e_right, 60], to: [mid_e_right, 60]}
+    light_offset: 24
+    duration: 60
+    agents:
+      - {lanes: [mid_e_right, b_e_straight_right, east_e_right], s: 4, speed: 0, start: 22}
+  all_way_stop:
+    route: {from: [mid_e_right, 90], to: [east_e_right, 60]}
+    duration: 60
+    agents:
+      - {lanes: [b_north_in, b_s_straight, b_south_out], s: 5}             # arrives first
+      - {lanes: [b_south_in, b_n_left, mid_w_left], s: 5, cruise: 4}       # arrives later
+  side_road:                     # turn left onto the lower road
+    route: {from: [a_south_out, 20], to: [low_mid_e, 60]}
+    agents:
+      - {lanes: [low_mid_w, t_w_straight, low_west_w], s: 70}
+      - {lanes: [low_mid_w, t_w_straight, low_west_w], s: 30}
+      - {lanes: [low_west_e, t_e_straight, low_mid_e], s: 10}
+  crosswalk:
+    route: {from: [mid_e_right, 10], to: [mid_e_right, 140]}
+    agents:
+      - {crosswalk: mid_crossing, start: 4.0}
+      - {crosswalk: mid_crossing, start: 2.0, back: true}
+  lane_change:                   # the left turn starts in the other lane, which is busy
+    route: {from: [mid_e_right, 10], to: [b_north_out, 50]}
+    duration: 60
+    agents:
+      - {lanes: [mid_e_left, b_e_straight_left, east_e_left], s: 8}
+      - {lanes: [mid_e_left, b_e_straight_left, east_e_left], s: 28}
+  broken_down:                   # pass it
+    route: {from: [mid_e_right, 5], to: [mid_e_right, 145]}
+    agents:
+      - {lanes: [mid_e_right, b_e_straight_right, east_e_right], s: 70, speed: 0, start: 999}
+      - {lanes: [mid_e_left, b_e_straight_left, east_e_left], s: 2}
+  across_town:
+    route: {from: [low_west_e, 20], to: [west_w_right, 100]}
+    duration: 120
+    agents:
+      - {lanes: [low_mid_w, t_w_straight, low_west_w], s: 60}
+      - {lanes: [mid_e_right, b_e_straight_right, east_e_right], s: 0}
+      - {lanes: [b_north_in, b_s_straight, b_south_out], s: 0, cruise: 4}
+      - {crosswalk: mid_crossing, start: 50}

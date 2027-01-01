@@ -1,12 +1,15 @@
 """The built-in simulator as a node: publishes sensors and a route, obeys control_command.
 
+With a map it also publishes the traffic lights, and it accepts a new route from routing_node. Then it goes
+on after the goal is reached, until the next goal.
+
 Unlike closed_loop_node, which computes everything in one step, the other nodes run on their own here. Their
 delays are real, and a node may fail. Without commands for 0.5 s the simulated car brakes by itself.
 """
 import time
 
 import numpy as np
-from ad_msgs.msg import Control, EgoSensors, Route
+from ad_msgs.msg import Control, EgoSensors, Route as RouteMsg, TrafficLight, TrafficLights
 from geometry_msgs.msg import Point, PoseWithCovarianceStamped, TransformStamped
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
@@ -18,10 +21,12 @@ from visualization_msgs.msg import MarkerArray
 
 from ..evaluate import DT, load_config
 from ..geometry import LIDAR_HEIGHT, ego_box
+from ..road_map import Route
 from ..simulator import Simulator
 from .convert import marker_msg, quaternion
 from .debug import Monitor
 from .frames import LATCHED, NEWEST, EgoTrack, points_msg, run
+from .routing_node import route_msg
 
 
 class SimNode(Node):
@@ -41,10 +46,12 @@ class SimNode(Node):
         self.truth_pub = self.create_publisher(Odometry, 'truth/odom', 5)
         self.truth_markers = self.create_publisher(MarkerArray, 'truth_markers', 5)
         self.ego_pub = self.create_publisher(MarkerArray, 'ego_marker', 5)
-        self.route_pub = self.create_publisher(Route, 'route', LATCHED)
+        self.route_pub = self.create_publisher(RouteMsg, 'route', LATCHED)
+        self.light_pub = self.create_publisher(TrafficLights, 'traffic_lights', 5)
         self.start_pub = self.create_publisher(PoseWithCovarianceStamped, 'initialpose', LATCHED)
         self.create_subscription(Control, 'control_command', self.on_command, NEWEST)
         self.create_subscription(Odometry, 'odom', self.estimate.add, NEWEST)
+        self.create_subscription(RouteMsg, 'route', self.on_route, LATCHED)
         self.static_tf = StaticTransformBroadcaster(self)
         mount = TransformStamped(child_frame_id='lidar')
         mount.header.stamp, mount.header.frame_id = self.get_clock().now().to_msg(), 'base_link'
@@ -63,8 +70,15 @@ class SimNode(Node):
         start.pose.pose.position.x, start.pose.pose.position.y = float(ego.x), float(ego.y)
         start.pose.pose.orientation = quaternion(ego.yaw)
         self.start_pub.publish(start)
-        self.route_pub.publish(Route(header=world, speed_limit=float(self.sim.target_speed),
-                                     points=points_msg(self.sim.ref.xy)))
+        speed, self.free = float(self.sim.target_speed), False           # free: goals come from outside
+        self.sent = route_msg(self.sim.route, world, speed) if self.sim.map else RouteMsg(
+            header=world, speed_limit=speed, points=points_msg(self.sim.ref.xy))
+        self.route_pub.publish(self.sent)
+
+    def on_route(self, msg):
+        if self.sim.map and (msg.lanes, msg.goal) != (self.sent.lanes, self.sent.goal):
+            self.sent, self.free = msg, True
+            self.sim.set_route(Route(self.sim.map, msg.lanes, msg.goal))
 
     def world(self):
         return Header(stamp=self.get_clock().now().to_msg(), frame_id='map')
@@ -97,10 +111,9 @@ class SimNode(Node):
         else:
             sim.step(*self.drive(), DT)
             self.record()
-            s, _ = sim.ref.project(sim.ego.x, sim.ego.y)
-            hit = sim.min_gap() <= 0
-            if hit or s > sim.ref.length - 10 or sim.t > sim.duration:
-                self.finish('COLLISION' if hit else 'goal' if s > sim.ref.length - 10 else 'timeout')
+            hit, goal = sim.min_gap() <= 0, sim.arrived()
+            if hit or not self.free and (goal or sim.t > sim.duration):
+                self.finish('COLLISION' if hit else 'goal' if goal else 'timeout')
                 return
         world, ego, m = self.world(), sim.ego, sim.measurements()
         sensors = EgoSensors(header=Header(stamp=world.stamp, frame_id='base_link'), speed=float(m['v']),
@@ -113,6 +126,9 @@ class SimNode(Node):
         truth.twist.twist.linear.x, truth.twist.twist.angular.z = float(ego.v), float(sim.yaw_rate)
         self.truth_pub.publish(truth)
         self.sensor_pub.publish(sensors)
+        if sim.map:
+            self.light_pub.publish(TrafficLights(header=world, lights=[
+                TrafficLight(name=k, state=v) for k, v in sim.signals().items()]))
         self.cloud_pub.publish(point_cloud2.create_cloud_xyz32(
             Header(stamp=world.stamp, frame_id='lidar'), sim.lidar().astype('float32')))
         self.truth_markers.publish(marker_msg(sim.boxes(), world, z=0.8, color=(1.0, 1.0, 1.0),
@@ -141,7 +157,8 @@ class SimNode(Node):
             f'RESULT {self.name} {result} time {self.sim.t:.1f} s, min gap {min(log["gap"]):.2f} m, '
             f'localization {np.sqrt(np.nanmean(np.square(log["loc"]))):.2f} m, hardest braking '
             f'{min(log["acc"]):.1f}, cornering {max(log["lat_acc"]):.1f} m/s^2, command age '
-            f'{np.median(log["delay"] or [np.nan]) * 1e3:.0f} ms, without command {self.lost * DT:.1f} s')
+            f'{np.median(log["delay"] or [np.nan]) * 1e3:.0f} ms, without command {self.lost * DT:.1f} s'
+            + (f', broken rules: {", ".join(self.sim.violations) or "none"}' if self.sim.map else ''))
         if not self.loop:
             raise SystemExit
         self.restart()
