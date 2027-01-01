@@ -82,6 +82,51 @@ def test_the_stack_reaches_the_goal(name, tmp_path):
     assert not problems(before), '\n'.join(problems(before))
 
 
+class Listener:
+    """A node in the ROS domain of a launch: hear(topic, type, function), wait(until, seconds)."""
+
+    def __init__(self, domain):
+        self.context = rclpy.context.Context()
+        rclpy.init(context=self.context, domain_id=domain)
+        self.node = rclpy.create_node('listener', context=self.context)
+        self.executor = rclpy.executors.SingleThreadedExecutor(context=self.context)
+        self.executor.add_node(self.node)
+
+    def hear(self, topic, kind, function):
+        self.node.create_subscription(kind, topic, function, 50)
+
+    def wait(self, until, seconds):
+        end = time.monotonic() + seconds
+        while not until() and time.monotonic() < end:
+            self.executor.spin_once(0.1)
+        return until()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.executor.shutdown()
+        self.node.destroy_node()
+        rclpy.shutdown(context=self.context)
+
+
+def test_the_car_stops_when_the_perception_dies(tmp_path):
+    from ad_msgs.msg import Plan
+    from nav_msgs.msg import Odometry
+    speed, plans = [0.0], [None]
+    with Listener(124) as listener, Launch(tmp_path, 124, 'stack', 'scenario:=curvy_road', 'loop:=false') as run:
+        listener.hear('truth/odom', Odometry, lambda m: speed.append(m.twist.twist.linear.x))
+        listener.hear('plan', Plan, lambda m: plans.append(m))
+        assert listener.wait(lambda: len(speed) > 30 and speed[-1] > 6, 40), run.output()[-2000:]
+        found = subprocess.run(['pgrep', '-g', str(run.process.pid), '-f', 'lib/ad_stack/lidar_node'],
+                               capture_output=True, text=True).stdout.split()
+        assert len(found) == 1
+        os.kill(int(found[0]), signal.SIGKILL)
+        assert listener.wait(lambda: speed[-1] < 0.1, 15)
+        assert listener.wait(lambda: plans[-1].stop and plans[-1].reason == 'no tracks', 5)
+        assert 'RESULT' not in run.output()                    # it stands on the road, not at the goal
+
+
 # Launch file -> arguments that need no weights, and the nodes that have to report to /diagnostics.
 # They get no input here: this finds wrong names, parameters and imports.
 IDLE = {
@@ -118,26 +163,13 @@ def test_launch_files_start(name, tmp_path):
     for k, text in CONFIGS.items():
         (tmp_path / f'{k}.yaml').write_text(text)
     arguments, expected = IDLE[name]
-    domain = 131 + list(IDLE).index(name)
-    context = rclpy.context.Context()
-    rclpy.init(context=context, domain_id=domain)
-    node = rclpy.create_node('listener', context=context)
-    executor = rclpy.executors.SingleThreadedExecutor(context=context)
-    executor.add_node(node)
-    heard = set()
-    node.create_subscription(DiagnosticArray, '/diagnostics',
-                             lambda m: heard.update(s.name for s in m.status), 50)
-    try:
-        with Launch(tmp_path, domain, name, *(a.format(tmp=tmp_path) for a in arguments)) as run:
-            end = time.monotonic() + 40
-            while not set(expected) <= heard and time.monotonic() < end and run.process.poll() is None:
-                executor.spin_once(0.1)
-            text = run.output()
-        missing = set(expected) - heard
-        assert not missing, f'{missing} did not report:\n{text[-3000:]}'
-        assert ARRIVED.get(name, '') in text, text[-3000:]
-        assert not problems(text), '\n'.join(problems(text))
-    finally:
-        executor.shutdown()
-        node.destroy_node()
-        rclpy.shutdown(context=context)
+    domain, heard = 131 + list(IDLE).index(name), set()
+    with Listener(domain) as listener, Launch(
+            tmp_path, domain, name, *(a.format(tmp=tmp_path) for a in arguments)) as run:
+        listener.hear('/diagnostics', DiagnosticArray, lambda m: heard.update(s.name for s in m.status))
+        listener.wait(lambda: set(expected) <= heard or run.process.poll() is not None, 40)
+        text = run.output()
+    missing = set(expected) - heard
+    assert not missing, f'{missing} did not report:\n{text[-3000:]}'
+    assert ARRIVED.get(name, '') in text, text[-3000:]
+    assert not problems(text), '\n'.join(problems(text))

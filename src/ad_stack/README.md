@@ -994,8 +994,8 @@ python3 -m pytest test/test_town.py              # one topic
 python3 -m pytest test/test_launch.py            # the launch files, with a real process per node
 ```
 
-`test_launch.py` drives three scenarios to the goal without a broken rule, and starts every launch file
-without input to see that all its nodes report. A new launch file needs an entry there.
+`test_launch.py` drives three scenarios to the goal without a broken rule, kills the perception during a drive to see
+that the car stops, and starts every launch file without input to see that all its nodes report. A new launch file needs an entry there.
 
 GitHub runs [ci.yaml](../../.github/workflows/ci.yaml) for pull requests and for pushes to `main` and
 `jazzy-upgrade`. The work is done by [ci.sh](../../scripts/ci.sh), so you can run the same before you push, from the

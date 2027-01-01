@@ -62,10 +62,9 @@ ros)
     grep -m 1 "I heard" /tmp/example.log || { cat /tmp/example.log; exit 1; }
     step "Tests"
     cd src/ad_stack
-    tests -n "${CI_JOBS:-$(nproc)}" --dist loadfile test --ignore test/test_launch.py \
-        --ignore test/test_stack_nodes.py
+    tests -n "${CI_JOBS:-$(nproc)}" --dist loadfile test --ignore test/test_launch.py
     step "Nodes in real time, so nothing else runs beside them"
-    tests test/test_stack_nodes.py test/test_launch.py
+    tests test/test_launch.py
     ;;
 networks)
     build

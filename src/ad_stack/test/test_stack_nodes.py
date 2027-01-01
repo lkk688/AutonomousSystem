@@ -1,6 +1,4 @@
 """The stack as separate ROS nodes, and the prediction between tracking and planning."""
-import time
-
 import numpy as np
 import pytest
 import yaml
@@ -53,69 +51,38 @@ def test_route_from_a_recording():
     assert np.allclose(np.diff(route[:, 0]), 0.5) and route[-1, 0] > 18 and not route[:, 1].any()
 
 
-@pytest.fixture
-def stack(tmp_path):
-    """All nodes in this process, on a short road."""
+@pytest.mark.parametrize('pauses', [(0.1,), (0.1, 0.1, 0.35)], ids=['steady', 'stalling'])
+def test_the_simulator_keeps_the_time(pauses, tmp_path):
+    """If its steps were shorter than they took, localization would think that the car has driven farther. Time and
+    messages are passed on by hand here, so the speed of the computer does not matter."""
     pytest.importorskip('ad_msgs')
     rclpy = pytest.importorskip('rclpy')
-    from rclpy.executors import MultiThreadedExecutor
+    from ad_msgs.msg import Control
+    from rclpy.time import Time
+    from std_msgs.msg import Header
 
-    from ad_stack.ros import (control_node, lidar_node, localization_node, planning_node, sim_node,
-                              tracking_node)
+    from ad_stack.ros import localization_node, sim_node
     config = tmp_path / 'short.yaml'
-    config.write_text(yaml.safe_dump({'scenarios': {'short': {
-        'road': [[90, 0.0]], 'target_speed': 8.0, 'duration': 25.0, 'agents': [{'s': 45, 'd': -4.0}]}}}))
-    rclpy.init(args=['--ros-args', '-p', f'config:={config}', '-p', 'lidar_perception:tracker:=false',
-                     '-p', 'lidar_perception:reliable:=true'], domain_id=117)
-    nodes = {k: c() for k, c in (
-        ('localization', localization_node.LocalizationNode), ('lidar', lidar_node.LidarNode),
-        ('tracking', tracking_node.TrackingNode), ('planning', planning_node.PlanningNode),
-        ('control', control_node.ControlNode), ('sim', sim_node.SimNode))}
-    results, executor = [], MultiThreadedExecutor(6)
-    nodes['sim'].finish = lambda result: (results.append(result), nodes['sim'].timer_stop())
-    nodes['sim'].timer_stop = lambda: [t.cancel() for t in nodes['sim'].timers]
-    for n in nodes.values():
-        executor.add_node(n)
-
-    def spin(until, seconds):
-        end = time.monotonic() + seconds
-        while not until() and time.monotonic() < end:
-            executor.spin_once(0.05)
-        return until()
-    yield nodes, results, spin, executor
-    executor.shutdown()
-    for n in nodes.values():
-        n.destroy_node()
-    rclpy.shutdown()
-
-
-def test_separate_nodes_drive_the_road(stack):
-    nodes, results, spin, _ = stack
-    assert spin(lambda: results, 30) == ['goal']
-    log = nodes['sim'].log
-    assert min(log['gap']) > 0.5 and nodes['sim'].lost == 0
-    assert np.sqrt(np.nanmean(np.square(log['loc']))) < 1.0
-
-
-def test_a_slow_simulator_keeps_the_time(stack):
-    """If its steps were shorter than they took, the others would think that the car has driven farther."""
-    nodes, results, spin, _ = stack
-    sim = nodes['sim'].sim
-    fast, calls = sim.lidar, []
-
-    def lidar():
-        calls.append(1)
-        time.sleep(0.25 * (len(calls) % 3 == 0))             # the computer is busy with something else
-        return fast()
-    sim.lidar = lidar
-    assert spin(lambda: results, 30) == ['goal']
-    assert np.sqrt(np.nanmean(np.square(nodes['sim'].log['loc']))) < 1.0
-
-
-def test_the_car_stops_when_the_perception_dies(stack):
-    nodes, results, spin, executor = stack
-    sim = nodes['sim'].sim
-    assert spin(lambda: sim.t > 2.5, 20) and sim.ego.v > 6
-    executor.remove_node(nodes['lidar'])
-    assert spin(lambda: sim.ego.v < 0.1, 8) and not results
-    assert nodes['control'].plan.stop and nodes['control'].plan.reason == 'no tracks'
+    config.write_text(yaml.safe_dump({'scenarios': {'short': {'road': [[200, 0.0]], 'target_speed': 8.0}}}))
+    rclpy.init(args=['--ros-args', '-p', f'config:={config}'], domain_id=117)
+    try:
+        sim, localization = sim_node.SimNode(), localization_node.LocalizationNode()
+        now, states = [100.0], []
+        sim.world = lambda: Header(stamp=Time(seconds=now[0]).to_msg(), frame_id='map')
+        sim.ready, sim.begin = lambda: True, 0.0
+        sim.sensor_pub.publish = localization.on_sensors
+        localization.pub.publish = states.append
+        sim.start_pub.publish = localization.on_start
+        sim.restart()
+        sim.begin = 0.0
+        errors = []
+        for i in range(80):
+            sim.on_command(Control(acceleration=0.0, steering_angle=0.0))
+            sim.tick()
+            if states:
+                errors.append(states[-1].pose.pose.position.x - sim.sim.ego.x)
+            now[0] += pauses[i % len(pauses)]
+        assert len(errors) > 70 and sim.sim.ego.x > 50
+        assert np.abs(errors).max() < 1.5 and np.sqrt(np.mean(np.square(errors))) < 0.6
+    finally:
+        rclpy.shutdown()
