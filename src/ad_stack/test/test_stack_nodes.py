@@ -4,7 +4,7 @@ import pytest
 import yaml
 
 from ad_stack.evaluate import run
-from ad_stack.geometry import Box, Path
+from ad_stack.geometry import Box, Path, State
 from ad_stack.registry import build
 
 ROAD = [[30, 0.0], [90, 0.03], [40, 0.0]]
@@ -86,3 +86,17 @@ def test_the_simulator_keeps_the_time(pauses, tmp_path):
         assert np.abs(errors).max() < 1.5 and np.sqrt(np.mean(np.square(errors))) < 0.6
     finally:
         rclpy.shutdown()
+
+
+@pytest.mark.parametrize('planner', ['idm', 'st_dp'])
+def test_nobody_brakes_for_traffic_from_behind(planner):
+    """A faster car comes from behind on the left and is expected to cut in."""
+    road = Path.from_segments([[200, 0.0]])
+    ego = State(50.0, 0.0, 0.0, 6.0)
+
+    def acceleration(x, y, vx, vy):
+        other = Box(x, y, 0.0, 4.5, 1.9, vx=vx, vy=vy)
+        return build('speed_planner', planner).plan(ego, road, [other], 8.0)[0]
+    assert acceleration(41.0, 1.6, 8.0, -0.8) >= 0
+    assert acceleration(44.0, 0.0, 9.0, 0.0) >= 0                # right behind us, and close
+    assert acceleration(60.0, 0.0, 1.0, 0.0) < -1                # in front it still counts

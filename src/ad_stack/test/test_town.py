@@ -170,3 +170,23 @@ def test_a_goal_from_outside_starts_a_new_route():
         routing.destroy_node()
         planning.destroy_node()
         rclpy.shutdown()
+
+
+def test_the_car_slows_down_early_for_a_red_light():
+    route = Route(TOWN, ['west_e_right', 'a_e_straight_right', 'mid_e_right'], 60)
+    line = TOWN.lanes['west_e_right'].path.length
+
+    def speed(gap, colour, v=10.0):
+        rules = rules_for(route, 'traffic_light')
+        return decide(route, line - 3.96 - gap, v, signals={'a_main': colour}, rules=rules).speed
+    assert speed(70, 'red') > 9.9                                # far away: nothing to do yet
+    assert 7.0 < speed(40, 'red') < 9.0                          # further than the planner looks at this speed
+    assert speed(40, 'green') > 9.9
+    assert speed(25, 'red') < speed(40, 'red')
+    assert speed(6, 'red', 1.0) > 1.0                            # but it does not stop long before the line
+
+
+def test_slowing_down_early_does_not_upset_the_order_at_a_stop():
+    """A car that stands long before the line thinks that its turn has come too soon."""
+    row = drive('all_way_stop', speed_planner='idm')
+    assert row['result'] == 'goal' and row['violations'] == '-'
