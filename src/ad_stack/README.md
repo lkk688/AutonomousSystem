@@ -5,7 +5,8 @@ per stage, and `evaluate` runs any combination in closed loop and prints a table
 
 ```
 simulated or real sensors -> localization -> ground removal -> clustering -> tracking
-                          -> prediction -> path planning -> speed planning -> lateral + longitudinal control
+                          -> prediction -> traffic rules -> path planning -> speed planning
+                          -> lateral + longitudinal control
 ```
 
 > `ad_stack` drives only its built-in simulator. It publishes no commands to a real vehicle.
@@ -13,7 +14,7 @@ simulated or real sensors -> localization -> ground removal -> clustering -> tra
 ## Quick start (ROS 2 Jazzy)
 
 ```bash
-rosdep install -i --from-path src/ad_stack -y
+rosdep install -i --from-path src/ad_msgs src/ad_stack -y
 colcon build --symlink-install --packages-up-to ad_stack && . install/setup.bash
 
 ros2 run ad_stack evaluate --list                      # available algorithms
@@ -35,14 +36,18 @@ also works without ROS from this directory.
 
 ## Algorithms
 
+`ros2 run ad_stack evaluate --list` prints all names.
+
 | Stage | Options |
 |---|---|
-| `localization` | `ground_truth`, `dead_reckoning`, `ekf` |
+| `localization` | `ground_truth`, `dead_reckoning`, `ekf`, `ekf_bias` |
 | `perception` | `lidar`, `oracle` (ground-truth objects) |
 | `ground_removal` | `height_threshold`, `ransac` |
 | `clustering` | `euclidean`, `grid` |
 | `tracker` | `none`, `kalman` with `association: nearest` or `hungarian` |
-| `prediction` | `constant_velocity`, `lane_follow` |
+| `prediction` | `constant_velocity`, `lane_follow`, `lane_map` (needs a map), `network` (keeps what a network predicted) |
+| `decision` | `none`, `rules` (needs a map) |
+| `lights` | `simulator`, `camera` |
 | `path_planner` | `lane_follow`, `lattice` |
 | `speed_planner` | `cruise`, `idm`, `st_dp` |
 | `lateral` | `pid`, `pure_pursuit`, `stanley`, `lqr`, `mpc` |
@@ -90,6 +95,7 @@ Add `rviz:=true` to any launch file. It opens RViz with a layout from `rviz/`:
 | `stack` | the same as `closed_loop`, from separate nodes | `scenario:=pedestrian` |
 | `surround` | cloud, 3D boxes, road lines, predicted motion, plan, boxes in six images | `nuscenes:=0` |
 | `lanes` | lane lines and the middle of the lane, in 3D and in the image | `nuscenes:=0` |
+| `lights` | cloud, traffic lights in the camera image | `nuscenes:=scene-0095` |
 | `slam` | map, current scan, driven path | `kitti:=2011_09_30_drive_0027 points:=/points reliable:=true` |
 
 - **Candidate paths** (`lattice`): blue-green is the chosen one, green is free, red hits something. The
