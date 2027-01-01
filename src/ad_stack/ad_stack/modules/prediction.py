@@ -19,6 +19,14 @@ class ConstantVelocity:
         return [replace(o, future=None) for o in objects]
 
 
+@register('prediction', 'network')
+class FromNetwork:
+    """Keeps the motion that a network predicted together with the detection (see sim_driver.py)."""
+
+    def predict(self, objects, ref):
+        return objects
+
+
 @register('prediction', 'lane_follow')
 class LaneFollowing:
     """Objects that move along the road follow its curves; sideways motion fades out after about

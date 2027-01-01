@@ -38,6 +38,10 @@ class Planner:
         self.decided, self.ref = None, ref
         self._timed = timed or (lambda stage, fn, *args: fn(*args))
 
+    def follow(self, path):
+        """Without a map: continue on a longer version of the same path."""
+        self.ref = self.decision.path = path
+
     def step(self, t, ego, objects, signals=None):
         """Returns objects with their prediction, path, acceleration and speed."""
         self.prediction.signals = signals or {}

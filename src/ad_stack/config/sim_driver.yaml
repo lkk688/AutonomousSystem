@@ -1,0 +1,52 @@
+# Drivers for closed-loop simulation with camera images (sim_driver.py). Choose with `variant`.
+# Variables as in surround_live.yaml; AD_SCENES: pattern for the .usdz files of the scenes.
+scenes: ${AD_SCENES}
+stack:
+  prediction: constant_velocity
+  decision: {name: rules, params: {rules: []}}                  # no map here: only slow down for curves
+  path_planner: {name: lattice, params: {offsets: [-0.5, 0.0, 0.5]}}
+  speed_planner: st_dp
+  tracker: {name: kalman, params: {gate: 2.5}}
+min_score: 0.3
+target_speed: [8.0, 15.0]        # m/s: drive on at the speed of the start, within these limits
+variants:
+  # Detector + our tracking, prediction and planning
+  stack_sparse4d:
+    plan_with: stack
+    model:
+      name: sparse4d
+      params:
+        root: ${AD_REPOS}/sparse4d
+        config: projects/configs/sparse4dv3_temporal_r50_1x8_bs6_256x704.py
+        checkpoint: ${AD_WEIGHTS}/sparse4dv3_r50.pth
+  # The same planner behind the detector of an end-to-end model
+  stack_sparsedrive:
+    plan_with: stack
+    model: &sparsedrive
+      name: sparse4d
+      params:
+        root: ${AD_REPOS}/sparsedrive
+        config: projects/configs/sparsedrive_small_stage2.py
+        checkpoint: ${AD_WEIGHTS}/sparsedrive_stage2.pth
+  # ... which also predicts how the objects will move
+  stack_sparsedrive_motion:
+    plan_with: stack
+    model: *sparsedrive
+    stack:
+      prediction: network
+      decision: {name: rules, params: {rules: []}}
+      path_planner: {name: lattice, params: {offsets: [-0.5, 0.0, 0.5]}}
+      speed_planner: st_dp
+      tracker: {name: kalman, params: {gate: 2.5}}
+  # End to end
+  sparsedrive:
+    plan_with: model
+    model: *sparsedrive
+  diffusiondrive:
+    plan_with: model
+    model:
+      name: sparse4d
+      params:
+        root: ${AD_REPOS}/diffusiondrive
+        config: projects/configs/diffusiondrive_configs/diffusiondrive_small_stage2.py
+        checkpoint: ${AD_WEIGHTS}/diffusiondrive_nusc_stage2.pth

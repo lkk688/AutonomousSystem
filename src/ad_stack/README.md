@@ -253,6 +253,35 @@ Exercises:
 3. Cancel a lane change when a fast car appears from behind.
 4. Draw a roundabout in a map of your own. Which rules still work?
 
+## Closed loop with camera images
+
+The simulators above have no camera images, so networks cannot drive in them. `sim_driver.py` makes our models and our
+planner a driver for simulators that show realistic images and ask for a plan (`act(observation) -> plan`). It was
+written for closedloop-drive, a platform of our lab that runs reconstructed real scenes (NVIDIA NuRec) in AlpaSim
+and CARLA 1.0. The platform is not public yet; the scenes have a license of their own.
+
+| `variant` in `config/sim_driver.yaml` | Detection | Plan |
+|---|---|---|
+| `stack_sparse4d` | Sparse4Dv3 | our tracking, prediction and planning |
+| `stack_sparsedrive` | SparseDrive | our tracking, prediction and planning |
+| `stack_sparsedrive_motion` | SparseDrive | our tracking and planning, its prediction of the other cars |
+| `sparsedrive`, `diffusiondrive` | (end to end) | by the network itself |
+
+```bash
+export AD_REPOS=... AD_WEIGHTS=... AD_SCENES='/path/to/scenes/*/*.usdz'
+python -m cldrive.drivers.server ad_stack.sim_driver:Driver --port 6800 \
+    --kwargs '{"config": "config/sim_driver.yaml", "variant": "stack_sparse4d"}'
+python3 -m ad_stack.draw_sim <run>/ad_stack/<scene> drive.mp4      # six cameras, boxes, plan, bird's-eye view
+```
+
+- **Cameras** (`fisheye.py`): the cars in these scenes have five wide-angle cameras, the networks were trained with
+  six pinhole cameras of nuScenes. The images are converted with the calibration of each scene. The same way
+  works for other wide-angle cameras.
+- **Route:** the simulator shows the next 80 m again and again. `RouteMemory` joins the pieces, because the planners
+  need a path whose beginning stays the same.
+- There is no map and there are no traffic lights in what the driver sees, so the traffic rules are off. It drives on
+  at the speed of the start, between 8 and 15 m/s.
+
 ## LiDAR odometry, SLAM and map localization
 
 `evaluate_slam` compares LiDAR localization methods the same way, on simulated or real data.
