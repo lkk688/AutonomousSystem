@@ -33,6 +33,7 @@ from importlib import import_module
 
 import numpy as np
 
+from .. import se3
 from ..registry import register
 
 CLASSES = ('car', 'truck', 'construction_vehicle', 'bus', 'trailer', 'barrier', 'motorcycle',
@@ -414,6 +415,90 @@ class StreamPetr:
         b[:, 2] += b[:, 5] / 2                             # bottom -> centre
         return {'boxes': b, 'scores': scores.cpu().numpy(),
                 'labels': self.order[labels.cpu().numpy()]}
+
+
+@register('surround_model', 'streampetr_engine')
+class StreamPetrEngine:
+    """StreamPETR with TensorRT: the same results as `streampetr`, without PyTorch and MMDetection3D.
+
+    folder: images.engine, head.engine and start.npy, made with nn/export.py and nn/trt.py.
+    """
+
+    NAMES = ('car', 'truck', 'construction_vehicle', 'bus', 'trailer', 'barrier', 'motorcycle',
+             'bicycle', 'pedestrian', 'traffic_cone')
+    LENGTH, NEW, RANGE = 1024, 256, np.array([61.2, 61.2, 10.0])     # objects kept in the memory
+
+    def __init__(self, folder, memory_interval=0.5, max_objects=300):
+        from ..nn.trt import Engine
+        folder = os.path.expanduser(folder)
+        self.images, self.head = (Engine(os.path.join(folder, f'{n}.engine'))
+                                  for n in ('images', 'head'))
+        self.head.take('features', self.images, 'features')
+        self.start = np.load(os.path.join(folder, 'start.npy'))
+        self.order, self.max_objects = _reorder(self.NAMES), max_objects
+        self.memory_interval, self.scene, self.past = memory_interval, None, []
+
+    def _empty(self, now, pose):
+        """Memory before the first frame: fixed points around the car, and nothing else."""
+        n, k = self.LENGTH, len(self.start)
+        points, motion = np.zeros((n, 3)), np.zeros((n, 4, 4))
+        points[:k], motion[:k] = self.start, np.eye(4)
+        return {'embedding': np.zeros((n, 256), np.float32), 'velocity': np.zeros((n, 2)),
+                'points': se3.apply(pose, points), 'motion': pose @ motion, 'time': np.full(n, now)}
+
+    def _scale(self, images):
+        """Smaller images, and the 3x3 matrix from old to new pixels."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        import cv2
+        (H, W), (h0, w0) = self.images.max_shape('images')[1:3], images.shape[1:3]
+        s = max(H / h0, W / w0)
+        w, h = int(w0 * s), int(h0 * s)
+        left, top = (w - W) // 2, h - H
+
+        def scale(x):
+            return cv2.resize(x, (w, h), interpolation=cv2.INTER_LINEAR)[top:, left:left + W]
+        with ThreadPoolExecutor(len(images)) as pool:
+            out = np.stack(list(pool.map(scale, images)))
+        return out, np.array([[s, 0, -left], [0, s, -top], [0, 0, 1]])
+
+    def run(self, frame):
+        now, pose = float(frame['time']), frame['ego_to_global'] @ frame['lidar_to_ego']
+        if frame['scene'] != self.scene:
+            self.scene, self.past = frame['scene'], []
+        if self.memory_interval:
+            self.past, old = _recalled(self.past, now, self.memory_interval)
+        else:
+            old = self.past[-1][1] if self.past else None
+        old = old or self._empty(now, pose)
+        images, crop = self._scale(_images(frame))
+        n, here = len(images), np.linalg.inv(pose)
+        K = np.tile(np.eye(4), (n, 1, 1))
+        K[:, :3, :3] = crop @ frame['intrinsics']
+        self.images.run(images=images)
+        inputs = {'intrinsics': K, 'image_to_lidar': frame['cam_to_lidar'] @ np.linalg.inv(K),
+                  'embedding': old['embedding'], 'points': se3.apply(here, old['points']),
+                  'age': (now - old['time'])[:, None], 'motion': here @ old['motion'],
+                  'velocity': old['velocity']}
+        scores, boxes, embedding = self.head.run(**{k: v[None] for k, v in inputs.items()})
+        scores, boxes, embedding = scores[0], boxes[0].astype(float), embedding[0]
+
+        # The most certain objects join the memory, in world coordinates.
+        best = np.argsort(-scores.max(1), kind='stable')[:self.NEW]
+        m = self.LENGTH - self.NEW
+        new = {'embedding': embedding[best], 'velocity': boxes[best, 8:10],
+               'points': se3.apply(pose, boxes[best, :3]), 'time': np.full(self.NEW, now),
+               'motion': np.tile(pose, (self.NEW, 1, 1))}
+        state = {k: np.concatenate([new[k], old[k][:m]]) for k in new}
+        self.past = (self.past if self.memory_interval else []) + [(now, state)]
+
+        flat = scores.ravel()
+        top = np.argpartition(-flat, self.max_objects)[:self.max_objects]
+        top = top[np.argsort(-flat[top])]
+        b, labels = boxes[top // 10], top % 10
+        out = np.c_[b[:, :3], np.exp(b[:, 3:6]), np.arctan2(b[:, 6], b[:, 7]), b[:, 8:10]]
+        ok = (np.abs(out[:, :3]) <= self.RANGE).all(1)
+        return {'boxes': out[ok], 'scores': flat[top][ok], 'labels': self.order[labels[ok]]}
 
 
 @register('surround_model', 'petr')

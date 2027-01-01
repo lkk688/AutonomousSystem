@@ -73,6 +73,12 @@ models:
     params:
       root: ${AD_MMDET3D_ROOT}
       checkpoint: modelzoo_mmdetection3d/stream_petr_vov_flash_800_bs2_seq_24e.pth
+  # The same with TensorRT, without PyTorch and MMDetection3D. Folder made with nn/export.py
+  streampetr_engine:
+    lidar: false
+    name: streampetr_engine
+    python: ${AD_TORCH_PYTHON:-}
+    params: {folder: "${AD_STREAMPETR_ENGINE}"}
   # LiDAR and cameras with TensorRT, see scripts/setup_cuda_bevfusion.sh
   cuda_bevfusion:
     name: cuda_bevfusion

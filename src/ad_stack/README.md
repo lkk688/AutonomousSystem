@@ -487,6 +487,37 @@ python3 -m ad_stack.evaluate_surround config/surround_cuda.yaml --only resnet50i
 ros2 launch ad_stack surround.launch.py nuscenes:=0 model:=cuda_bevfusion compressed:=false
 ```
 
+### StreamPETR and CLRerNet with TensorRT
+
+`streampetr_engine` and a `clrnet` detector with an `.engine` file run without PyTorch and MMDetection3D. Export
+once on a computer with the original environment, then build the engines on the machine that will use them:
+
+```bash
+# export (pip install onnx)
+python3 -m ad_stack.nn.export clrnet clrernet_culane_dla34_ema.pth clrernet.onnx
+$AD_MMDET3D_PYTHON -m ad_stack.nn.export streampetr stream_petr_vov_flash_800_bs2_seq_24e.pth streampetr
+# build, about 10 minutes on a Thor
+python3 -m ad_stack.nn.trt clrernet.onnx $MODEL_ROOT/clrernet.engine
+python3 -m ad_stack.nn.trt streampetr/images.onnx streampetr/images.engine
+python3 -m ad_stack.nn.trt streampetr/head.onnx streampetr/head.engine --typed
+# run
+export AD_STREAMPETR_ENGINE=$PWD/streampetr
+ros2 launch ad_stack surround.launch.py nuscenes:=0 model:=streampetr_engine
+ros2 launch ad_stack lanes.launch.py nuscenes:=0 detector:=clrernet_engine
+```
+
+| Jetson Thor | PyTorch | TensorRT |
+|---|---|---|
+| StreamPETR, NDS / mAP on ten scenes | 0.521 / 0.345 | 0.520 / 0.344 |
+| StreamPETR, time per frame (network for the images / head) | 125 ms (53 / 49) | **27 ms** (17 / 5) |
+| StreamPETR, live with a 20 Hz LiDAR | 7 Hz, 163 ms delay | **16 Hz, 97 ms** |
+| CLRerNet, F1 on 2000 CULane images | 0.818 | 0.816 |
+| CLRerNet, time per image | 10 ms | **5 ms** |
+
+`--typed` matters: letting TensorRT use 16 bit everywhere makes the head of StreamPETR return NaN, because the
+3D positions overflow. The export keeps them in 32 bit and uses 16 bit only inside the
+transformer. All in 32 bit is also correct, but the head then takes 31 ms instead of 5.
+
 ### Jetson Orin Nano
 
 Tested on the 8 GB developer kit (Super mode, JetPack 6.2.1), without Docker or root. ROS 2 comes from
@@ -601,6 +632,7 @@ Replay of a nuScenes scene with a 20 Hz LiDAR:
 | RTX 5080 | `maptrv2` | 20 Hz | 38 / 39 ms |
 | Jetson Thor | `maptrv2` | 10 Hz | 141 / 158 ms |
 | Jetson Thor | `cuda_bevfusion` | 12 Hz | 146 / 175 ms |
+| Jetson Thor | `streampetr_engine` (TensorRT) | 16 Hz | 97 / 119 ms |
 | Jetson Thor | `streampetr` | 7 Hz | 163 / 193 ms |
 | Jetson Thor | `bevfusion_lidar` | 7 Hz | 160 / 185 ms |
 | Jetson Thor | `petr` | 6 Hz | 213 / 245 ms |

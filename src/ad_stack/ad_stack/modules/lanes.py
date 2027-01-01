@@ -226,19 +226,36 @@ class ClrNet:
     """CLRNet or CLRerNet: refines candidate lines, more accurate. The checkpoint tells which.
 
     top: the part of the training images above this height was cut off (0.458 for CULane).
+    weights ending in .engine run with TensorRT, without PyTorch; see nn/export.py.
     """
 
     def __init__(self, weights='clrernet_culane_dla34_ema.pth', horizon=None, threshold=0.43,
                  max_lanes=4, tusimple=False, half=True, device=None):
+        path = _path(weights)
+        self.forward = (self._tensorrt(path) if path.endswith('.engine')
+                        else self._torch(path, half, device))
+        self.horizon, self.threshold, self.max_lanes = horizon, threshold, max_lanes
+        self.like, self.top = (TUSIMPLE, 160 / 720) if tusimple else (CULANE, 270 / 590)
+
+    @staticmethod
+    def _torch(path, half, device):
         import torch
 
         from ..nn.lane_nets import load_clrnet
-        self.torch = torch
-        self.device = device or ('cuda' if torch.cuda.is_available() else 'cpu')
-        self.net = load_clrnet(_path(weights)).to(self.device)
-        self.half = half and self.device != 'cpu'
-        self.horizon, self.threshold, self.max_lanes = horizon, threshold, max_lanes
-        self.like, self.top = (TUSIMPLE, 160 / 720) if tusimple else (CULANE, 270 / 590)
+        device = device or ('cuda' if torch.cuda.is_available() else 'cpu')
+        net = load_clrnet(path).to(device)
+
+        def forward(x):
+            with torch.inference_mode(), torch.autocast('cuda', torch.float16,
+                                                        enabled=half and device != 'cpu'):
+                return net(torch.from_numpy(x).to(device))[0].float().cpu().numpy()
+        return forward
+
+    @staticmethod
+    def _tensorrt(path):
+        from ..nn.trt import Engine
+        engine = Engine(path)
+        return lambda x: engine.run(image=x)[0][0]
 
     @staticmethod
     def suppress(start, length, xs, limit=50 / 799, most=4):
@@ -260,12 +277,9 @@ class ClrNet:
         return keep
 
     def detect(self, image):
-        t = self.torch
         view = View.of(image.shape, self.horizon, self.like)
         x = view.cut(image, self.top, (320, 800))[..., ::-1].astype(np.float32) / 255    # BGR
-        x = t.from_numpy(x).permute(2, 0, 1)[None].to(self.device)
-        with t.inference_mode(), t.autocast('cuda', t.float16, enabled=self.half):
-            out = self.net(x)[0].float().cpu().numpy()
+        out = self.forward(np.ascontiguousarray(x.transpose(2, 0, 1))[None])
         out = out[out[:, 0] >= self.threshold]
         out = out[np.argsort(-out[:, 0], kind='stable')]
         score, start, length, xs = out[:, 0], out[:, 1], out[:, 2], out[:, 3:]

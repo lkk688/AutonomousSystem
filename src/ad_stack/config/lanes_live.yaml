@@ -14,3 +14,7 @@ detectors:
     name: clrnet
     python: ${AD_TORCH_PYTHON:-}
     params: {weights: clrernet_culane_dla34_ema.pth, horizon: 0.54}
+  clrernet_engine:                                 # TensorRT, made with nn/export.py
+    name: clrnet
+    python: ${AD_TORCH_PYTHON:-}
+    params: {weights: clrernet.engine, horizon: 0.54}

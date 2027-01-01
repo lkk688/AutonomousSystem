@@ -68,6 +68,15 @@ class Engine:
             return tuple(self.engine.get_tensor_shape(name))
         return tuple(self.engine.get_tensor_profile_shape(name, 0)[2])
 
+    def take(self, name, other, output):
+        """Read the input `name` directly from an output of another engine, without a copy."""
+        if other.buffers[output].shape != self.buffers[name].shape or \
+                other.buffers[output].dtype != self.buffers[name].dtype:
+            raise ValueError(f'{output} does not fit {name}')
+        self.source = other                                # keeps its memory alive
+        self.context.set_tensor_address(name, other.buffers[output].ctypes.data)
+        self.inputs.remove(name)
+
     def run(self, **inputs):
         if set(inputs) != set(self.inputs):
             raise ValueError(f'The engine expects the inputs {self.inputs}')
@@ -81,16 +90,18 @@ class Engine:
         return [self.buffers[n] for n in self.outputs]
 
 
-def build(onnx, output, dynamic=None, half=True):
-    """dynamic: smallest, usual and largest value of every variable dimension."""
+def build(onnx, output, dynamic=None, half=True, typed=False):
+    """dynamic: smallest, usual and largest value of every variable dimension. typed: every layer
+    gets the precision it has in the ONNX file, instead of 16 bit wherever that is fast."""
     logger = trt.Logger(trt.Logger.WARNING)
     builder = trt.Builder(logger)
-    network = builder.create_network()
+    flags = [trt.NetworkDefinitionCreationFlag.STRONGLY_TYPED] if typed else []
+    network = builder.create_network(sum(1 << int(f) for f in flags))
     parser = trt.OnnxParser(network, logger)
     if not parser.parse_from_file(str(onnx)):
         raise ValueError('\n'.join(str(parser.get_error(i)) for i in range(parser.num_errors)))
     config = builder.create_builder_config()
-    if half:
+    if half and not typed:
         config.set_flag(trt.BuilderFlag.FP16)
     shapes = {network.get_input(i).name: tuple(network.get_input(i).shape)
               for i in range(network.num_inputs)}
@@ -115,8 +126,9 @@ def main():
     ap.add_argument('output')
     ap.add_argument('--dynamic', type=int, nargs=3, metavar=('MIN', 'USUAL', 'MAX'))
     ap.add_argument('--full-precision', action='store_true', help='32-bit instead of 16-bit')
+    ap.add_argument('--typed', action='store_true', help='keep the precisions of the ONNX file')
     args = ap.parse_args()
-    build(args.onnx, args.output, args.dynamic, not args.full_precision)
+    build(args.onnx, args.output, args.dynamic, not args.full_precision, args.typed)
     print(f'Wrote {args.output}')
 
 
