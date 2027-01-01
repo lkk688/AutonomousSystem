@@ -135,12 +135,23 @@ def half_extents(o, yaw):
     return (o.length * c + o.width * s) / 2, (o.length * s + o.width * c) / 2
 
 
+def comes_from_behind(ego, o):
+    """Is the object still entirely behind our car and moving the same way? Then its driver has to keep the
+    distance. Braking for it would be wrong, and dangerous if it follows closely."""
+    c, s = np.cos(ego.yaw), np.sin(ego.yaw)
+    ahead = (o.x - ego.x) * c + (o.y - ego.y) * s
+    along, across = o.vx * c + o.vy * s, -o.vx * s + o.vy * c
+    return ahead + half_extents(o, ego.yaw)[0] < -REAR and along > 0.5 and abs(across) < along
+
+
 def blocked_intervals(ego, path, objects, times, margin, slack=0.0):
     """Yields (time index, lo, hi, speed along path, object): distances ahead of the ego rear axle
-    that would touch an object within `slack` seconds of that time.
+    that would touch an object within `slack` seconds of that time. Traffic from behind does not count.
     """
     s0, _ = path.project(ego.x, ego.y)
     for o in objects:
+        if comes_from_behind(ego, o):
+            continue
         for k, (x, y, vx, vy, heading) in enumerate(zip(*o.motion(times))):
             so, do = path.project(x, y)
             if so <= 0 or so >= path.length:
@@ -174,14 +185,15 @@ class Idm:
         self.line_gap = line_gap                          # to a stop line, see decision.py
 
     def plan(self, ego, path, objects, target_speed):
-        acc = self.a * (1 - (ego.v / max(target_speed, 0.1)) ** 4)
+        # Too fast for the target speed: brake gently. The formula alone would slam on the brakes.
+        free = max(1 - (ego.v / max(target_speed, 0.1)) ** 4, -self.b / self.a / 2)
+        acc = self.a * free
         for _, lo, _, vo, o in blocked_intervals(ego, path, objects, [0.0], self.margin):
             gap = max(lo, 0.1)
             s0 = self.line_gap if o.label == 'stop' else self.s0
             want = s0 + max(0, ego.v * self.T
                             + ego.v * (ego.v - vo) / (2 * np.sqrt(self.a * self.b)))
-            free = 1 - (ego.v / max(target_speed, 0.1)) ** 4
-            acc = min(acc, self.a * (free - (want / gap) ** 2))
+            acc = min(acc, self.a * (max(free, 0.0) - (want / gap) ** 2))
         acc = float(np.clip(acc, -7.0, self.a))
         return acc, float(max(0.0, ego.v + acc * 0.5))
 

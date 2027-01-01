@@ -105,9 +105,11 @@ class Rules:
 
     def __init__(self, rules=('traffic_light', 'stop_sign', 'give_way', 'crosswalk', 'keep_clear',
                               'lane_change', 'destination'),
-                 lateral_accel=2.0, decel=1.2, preview=1.0):
+                 lateral_accel=2.0, decel=1.2, stop_decel=0.8, slow_speed=4.0,
+                 preview=1.0):
         self.names = list(rules)
-        self.lateral_accel, self.decel, self.preview = lateral_accel, decel, preview
+        self.lateral_accel, self.decel, self.stop_decel = lateral_accel, decel, stop_decel
+        self.slow_speed, self.preview = slow_speed, preview
 
     def start(self, path, target_speed, route=None):
         self.path, self.target_speed, self.route = path, target_speed, route
@@ -121,6 +123,11 @@ class Rules:
         for rule in self.rules:
             if self.route or not getattr(rule, 'needs_map', True):
                 rule.apply(scene, out)
+        # Slow down early for a stop, as people do. Speed planners look only a few seconds ahead, which is enough
+        # from `slow_speed` on: how to stop exactly at the line is left to them.
+        for line, _ in out.stops:
+            out.speed = min(out.speed, self._approach(scene, line - scene.front, self.stop_decel,
+                                                      self.slow_speed))
         if self.route:
             out.path = self.route.path                       # a rule may have begun a lane change
             out.indicator = self._indicator(scene)
@@ -139,9 +146,13 @@ class Rules:
         ahead = (path.s > scene.s - 1) & (path.s < scene.s + 80)
         if not ahead.any():
             return self.target_speed
-        # The preview makes up for the time the car takes to react.
-        room = np.maximum(path.s[ahead] - scene.s - self.preview * scene.ego.v, 0)
-        return float(np.sqrt(self._limit[ahead] ** 2 + 2 * self.decel * room).min())
+        return float(self._approach(scene, path.s[ahead] - scene.s, self.decel, self._limit[ahead]).min())
+
+    def _approach(self, scene, distance, decel, speed=0.0):
+        """The speed from which braking with `decel` leads to `speed` after a distance. The preview makes up for the
+        time the car takes to react."""
+        room = np.maximum(distance - self.preview * scene.ego.v, 0)
+        return np.sqrt(speed ** 2 + 2 * decel * room)
 
     def _indicator(self, scene):
         changed = self.route.changed

@@ -230,16 +230,21 @@ driver has to brake hard. Switch rules off or add your own (`@register('rule', .
 decision: {name: rules, params: {rules: [traffic_light, stop_sign, my_rule]}}
 ```
 
-Ten scenarios with five noise seeds each, all without collision or violation:
+Ten scenarios with five noise seeds each, without a collision:
 
-| | Reached the goal | Hardest braking, mean (worst) |
-|---|---|---|
-| `town.yaml`: true objects, `st_dp` | 50 of 50 | 2.8 (4.9) m/s² |
-| `speed_planner: idm` | 50 of 50 | 2.6 (5.3) m/s² |
-| `perception: lidar` | 50 of 50 | 3.8 (7.0) m/s² |
+| | Reached the goal | Runs with a violation | Hardest braking, mean (worst) |
+|---|---|---|---|
+| `town.yaml`: true objects, `st_dp` | 50 of 50 | 0 | 2.7 (4.9) m/s² |
+| `speed_planner: idm` | 50 of 50 | 0 | 2.5 (5.6) m/s² |
+| `perception: lidar` | 50 of 50 | 1 | 3.6 (7.0) m/s² |
 
 Clustering sees cars only from about 40 m on and sometimes loses them for a moment, so the car brakes later and
-harder.
+harder. In `blocked_exit` it may miss the car that blocks the exit: in 2 of 32 runs ours enters the junction
+and waits there.
+
+Speed planners look only a few seconds ahead, so the decision module lowers the speed early, far before a red light
+(`stop_decel`, `slow_speed`). Nobody brakes for a car that is still behind and drives the same way: that driver
+has to keep the distance.
 
 - `prediction: lane_map` expects others to follow their lane and to stop at a red light or a stop sign.
   In these scenarios the results are the same as with `constant_velocity`.
