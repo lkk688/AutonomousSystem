@@ -42,7 +42,7 @@ def bev_pool(geometry, features, low, size, grid):
     Points outside go to one extra cell that is dropped, which avoids sorting and filtering.
     """
     B, C, (X, Y, Z) = len(features), features.shape[-1], (int(g) for g in grid)
-    cell = ((geometry - low) / size).long().view(B, -1, 3)
+    cell = ((geometry - low) / size).long().reshape(B, -1, 3)
     x, y, z = cell.unbind(2)
     ok = (x >= 0) & (x < X) & (y >= 0) & (y < Y) & (z >= 0) & (z < Z)
     batch = torch.arange(B, device=cell.device)[:, None]

@@ -22,6 +22,7 @@ result, depending on the model:
   futures [M, 12, 2]  most likely path of each box, every 0.5 s, in the LiDAR frame
   map_lines [K, 20, 2]  road lines in the LiDAR frame, with map_labels [K] (index into MAP_CLASSES)
                         and map_scores [K]
+  lane_points [N, 2], lane_sizes   lane lines ahead in the LiDAR frame, one after the other
 
 The models themselves are not part of this package: they are imported from checkouts whose paths
 are given in the config.
@@ -83,6 +84,15 @@ def _images(frame):
     parts = np.split(frame['jpeg'], np.cumsum(frame['jpeg_sizes'])[:-1])
     with ThreadPoolExecutor(len(parts)) as pool:           # Pillow decodes outside Python's lock
         return np.stack(list(pool.map(decode, parts)))
+
+
+def _recalled(past, now, interval):
+    """Models with memory were trained on frames `interval` seconds apart and rely on it. From
+    past = [(time, state), ...], drop what is too old and find the state closest to that age.
+    Returns the shorter list and the state, or None at the start."""
+    past = [p for p in past if 0 < now - p[0] < 4 * interval]
+    old = [p for p in past if now - p[0] > 0.7 * interval]
+    return past, min(old, key=lambda p: abs(now - p[0] - interval))[1] if old else None
 
 
 def _reorder(names):
@@ -331,10 +341,13 @@ class FshNet:
 class StreamPetr:
     """Camera-only detector with memory (Wang et al., ICCV 2023), as ported to mmdet3d 1.x.
 
-    Feed frames in order; the memory is cleared when `scene` changes.
+    Feed frames in order; the memory is cleared when `scene` changes. memory_interval: see Sparse4D.
+    half: run the image backbone in 16-bit floating point.
     """
 
-    def __init__(self, root, checkpoint, device='cuda'):
+    MEMORY = ('embedding', 'reference_point', 'timestamp', 'egopose', 'velo')
+
+    def __init__(self, root, checkpoint, device='cuda', memory_interval=0.5, half=True):
         _enter(root)
         import torch
         from mmengine.registry import init_default_scope
@@ -345,17 +358,37 @@ class StreamPetr:
         from projects.StreamPETR.streampetr.config_parts import CLASSES as NAMES
         self.torch, self.device, self.prepare = torch, device, preprocess_images
         self.Boxes, self.order, self.scene = LiDARInstance3DBoxes, _reorder(NAMES), None
+        self.memory_interval, self.past = memory_interval, []
         self.model = StreamPETRInference()
         self.model.load_checkpoint(checkpoint)
         self.model.to(device).eval()
+        if half:
+            full = self.model.extract_img_feat
+
+            def extract(img):
+                with torch.autocast('cuda', torch.float16):
+                    out = full(img)
+                return out.float() if isinstance(out, torch.Tensor) else [f.float() for f in out]
+            self.model.extract_img_feat = extract
 
     def run(self, frame):
+        from concurrent.futures import ThreadPoolExecutor
         t = self.torch
         if frame['scene'] != self.scene:
             self.model.reset()
-            self.scene = frame['scene']
+            self.scene, self.past = frame['scene'], []
+        head = self.model.pts_bbox_head
+        if self.memory_interval:
+            self.past, state = _recalled(self.past, frame['time'], self.memory_interval)
+            if state is None:
+                self.model.reset()
+            else:                                          # copies: the head changes them in place
+                for k, v in state.items():
+                    setattr(head, f'memory_{k}', v.clone())
         images = _images(frame)
-        img, ida = self.prepare([x[..., ::-1].copy() for x in images])
+        with ThreadPoolExecutor(len(images)) as pool:
+            parts = list(pool.map(lambda x: self.prepare([x[..., ::-1].copy()]), images))
+        img, ida = t.cat([p[0] for p in parts]), parts[0][1]
         n = len(images)
         K = np.tile(np.eye(4), (n, 1, 1))
         K[:, :3, :3] = np.asarray(ida, np.float64) @ frame['intrinsics']
@@ -374,10 +407,144 @@ class StreamPetr:
                   'box_type_3d': self.Boxes}]
         with t.inference_mode():
             boxes, scores, labels = self.model.infer(img[None].to(self.device), metas, data)[0]
+        if self.memory_interval:
+            self.past.append((frame['time'],
+                              {k: getattr(head, f'memory_{k}') for k in self.MEMORY}))
         b = (boxes.tensor if hasattr(boxes, 'tensor') else boxes).cpu().numpy().copy()
         b[:, 2] += b[:, 5] / 2                             # bottom -> centre
         return {'boxes': b, 'scores': scores.cpu().numpy(),
                 'labels': self.order[labels.cpu().numpy()]}
+
+
+@register('surround_model', 'petr')
+class Petr:
+    """PETR (Liu et al., ECCV 2022): camera-only detector that adds the 3D position of each image
+    region to its features, so that a plain transformer can find objects. No memory.
+
+    Uses the port in the PETR project of MMDetection3D 1.x. half: run the image backbone in 16-bit
+    floating point; the 3D positions need full precision.
+    """
+
+    SCALE, SIZE = 0.5, (320, 800)
+
+    def __init__(self, root, checkpoint, config='projects/PETR/configs/'
+                 'petr_vovnet_gridmask_p4_800x320.py', device='cuda', half=True):
+        _enter(root)
+        import torch
+        from mmdet3d.registry import MODELS
+        from mmdet3d.structures import LiDARInstance3DBoxes
+        from mmengine.config import Config
+        from mmengine.registry import init_default_scope
+        init_default_scope('mmdet3d')
+        import projects.PETR.petr  # noqa: F401
+        cfg = Config.fromfile(config)
+        self.torch, self.device, self.half = torch, device, half
+        self.Boxes, self.order = LiDARInstance3DBoxes, _reorder(cfg.class_names)
+        cfg.model.use_grid_mask = False                    # only for training
+        self.model = MODELS.build(cfg.model)
+        state = _load_mmengine(checkpoint)
+        missing = self.model.load_state_dict(state.get('state_dict', state), strict=False)[0]
+        if missing:
+            raise ValueError(f'{checkpoint} does not fit the model; missing {missing[:5]}')
+        self.model.to(device).eval()
+        norm = cfg.model.data_preprocessor
+        self.mean, self.std = torch.tensor(norm.mean).to(device), torch.tensor(norm.std).to(device)
+
+    def run(self, frame):
+        from concurrent.futures import ThreadPoolExecutor
+
+        from PIL import Image
+        t, (H, W) = self.torch, self.SIZE
+        images = _images(frame)
+        n, (h0, w0) = len(images), images.shape[1:3]
+        w, h = int(w0 * self.SCALE), int(h0 * self.SCALE)
+        left, top = (w - W) // 2, h - H
+        box = (left, top, left + W, top + H)
+        with ThreadPoolExecutor(n) as pool:
+            x = np.stack(list(pool.map(lambda i: np.asarray(Image.fromarray(i).resize((w, h))
+                                                            .crop(box)), images)))
+        x = t.from_numpy(x[..., ::-1].copy()).to(self.device).float()                      # BGR
+        x = ((x - self.mean) / self.std).permute(0, 3, 1, 2)[None]
+        K = np.tile(np.eye(4), (n, 1, 1))
+        K[:, :3, :3] = frame['intrinsics']
+        K[:, :2] *= self.SCALE
+        K[:, 0, 2] -= left
+        K[:, 1, 2] -= top
+        E = np.linalg.inv(frame['cam_to_lidar'])
+        metas = [{'img_shape': [(H, W)] * n, 'pad_shape': (H, W), 'lidar2img': list(K @ E),
+                  'box_type_3d': self.Boxes}]
+        with t.inference_mode():
+            with t.autocast('cuda', t.float16, enabled=self.half):
+                features = self.model.extract_feat(img=x, img_metas=metas)
+            features = [f.float() for f in features]
+            out = self.model.pts_bbox_head(features, metas)
+            boxes, scores, labels = self.model.pts_bbox_head.get_bboxes(out, metas)[0]
+        b = boxes.tensor.float().cpu().numpy()[:, :9].copy()
+        b[:, 2] += b[:, 5] / 2                             # bottom -> centre
+        return {'boxes': b, 'scores': scores.float().cpu().numpy(),
+                'labels': self.order[labels.cpu().numpy()]}
+
+
+@register('surround_model', 'maptrv2')
+class MapTrV2:
+    """MapTRv2 (IJCV 2024): draws lane dividers, crossings and road edges around the car from six
+    cameras. Our own network in plain PyTorch; only the authors' nuScenes checkpoint is needed."""
+
+    ORDER = np.array([1, 0, 2])                            # its divider, crossing, boundary
+    SCALE, PAD = 0.5, 32
+
+    def __init__(self, checkpoint, device='cuda', half=True):
+        import torch
+
+        from ..nn import maptr
+        self.torch, self.device, self.half = torch, device, half and device != 'cpu'
+        state = _load_numpy(checkpoint)
+        self.model = maptr.load(state.get('state_dict', state), device)
+        self.mean = torch.tensor([123.675, 116.28, 103.53], device=device)[None, :, None, None]
+        self.std = torch.tensor([58.395, 57.12, 57.375], device=device)[None, :, None, None]
+
+    def run(self, frame):
+        from ..nn.bev_ops import load_images
+        t = self.torch
+        with t.inference_mode():
+            x = load_images(frame, self.device).float()
+            h, w = (int(s * self.SCALE) for s in x.shape[-2:])
+            x = t.nn.functional.interpolate(x, (h, w), mode='bilinear', align_corners=False)
+            x = (x - self.mean) / self.std
+            x = t.nn.functional.pad(x, (0, -w % self.PAD, 0, -h % self.PAD))
+            # It was trained without the motion of the car between the exposures.
+            to_lidar = np.linalg.inv(frame['lidar_to_ego']) @ frame['cam_to_ego']
+            cams = [t.as_tensor(np.asarray(a), dtype=t.float32, device=self.device)
+                    for a in (frame['intrinsics'], frame['cam_to_ego'], to_lidar)]
+            with t.autocast('cuda', t.float16, enabled=self.half):
+                scores, lines = self.model(x, *cams, self.SCALE)
+        best, label = scores.float().flatten().topk(50)
+        line, kind = (label // 3).cpu().numpy(), (label % 3).cpu().numpy()
+        return {'map_lines': lines.float().cpu().numpy()[line], 'map_scores': best.cpu().numpy(),
+                'map_labels': self.ORDER[kind]}
+
+
+@register('surround_model', 'front_lanes')
+class FrontLanes:
+    """Any lane_detector on the front camera, with its lines placed on the road, which is taken to
+    be flat. That makes it comparable with models that draw the road lines around the car."""
+
+    def __init__(self, detector):
+        from ..registry import build
+        from . import lanes
+        self.detector, self.to_ground = build('lane_detector', detector), lanes.to_ground
+
+    def run(self, frame):
+        image = {k: frame[k][:1] for k in ('images', 'gpu_images', 'jpeg_sizes') if k in frame}
+        if 'jpeg' in frame:
+            image['jpeg'] = frame['jpeg'][:int(frame['jpeg_sizes'][0])]
+        found = self.detector.detect(_images(image)[0])
+        T = np.linalg.inv(frame['lidar_to_ego'])
+        lines = [self.to_ground(lane.points, frame['intrinsics'][0], frame['cam_to_ego'][0])
+                 for lane in found]
+        lines = [(p @ T[:3, :3].T + T[:3, 3])[:, :2] for p in lines if len(p) > 1]
+        return {'lane_points': np.concatenate(lines) if lines else np.zeros((0, 2)),
+                'lane_sizes': np.array([len(p) for p in lines], int)}
 
 
 @register('surround_model', 'sparse4d')
@@ -516,13 +683,11 @@ class Sparse4D:
         if not self.memory_interval:
             self.past = []
             return
-        self.past = [p for p in self.past if 0 < now - p[0] < 4 * self.memory_interval]
-        old = [p for p in self.past if now - p[0] > 0.7 * self.memory_interval]
-        if not old:                                        # just started: without memory
+        self.past, state = _recalled(self.past, now, self.memory_interval)
+        if state is None:                                  # just started: without memory
             for m in self._memories():
                 m.reset()
             return
-        state = min(old, key=lambda p: abs(now - p[0] - self.memory_interval))[1]
         for m, content in zip(self._memories(), state):
             vars(m).update({k: self._keep(v) for k, v in content.items()})
 

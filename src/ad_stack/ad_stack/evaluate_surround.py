@@ -39,7 +39,7 @@ def _run_scenes(args):
     data = NuScenesFrames(root, index, cfg.get('jpeg', False))
     models = {k: build_model(v, cfg.get('plugins')) for k, v in cfg['models'].items()}
     boxes, occ, ms = {k: {} for k in models}, {}, {k: [] for k in models}
-    plans = {k: {} for k in models}
+    plans, roads = {k: {} for k in models}, {k: {} for k in models}
     t0 = time.time()
     for n, frame in enumerate(_prefetch(range(len(data)), data.__getitem__)):
         record, truth = index[n], None
@@ -52,6 +52,8 @@ def _run_scenes(args):
                 boxes[k][record['token']] = global_boxes(out, record)
             if 'trajectory' in out:
                 plans[k][record['token']] = out['trajectory']
+            if 'map_lines' in out or 'lane_points' in out:
+                roads[k][record['token']] = {a: out[a] for a in out if a[:4] in ('map_', 'lane')}
             if 'occupancy' in out:
                 truth = truth or load_occupancy(root, record)
                 if truth is not None:
@@ -62,7 +64,32 @@ def _run_scenes(args):
     for m in models.values():
         if hasattr(m, 'close'):
             m.close()
-    return {k: v for k, v in boxes.items() if v}, {k: m.confusion for k, m in occ.items()}, ms, plans
+    return ({k: v for k, v in boxes.items() if v}, {k: m.confusion for k, m in occ.items()}, ms,
+            plans, roads)
+
+
+def _road_tables(nusc, index, name, found, speed, metrics, limit=0.4):
+    """Rows for the road lines of one model. `metrics` keeps the labels between models."""
+    from .nuscenes_map import LaneMetric, MapMetric
+    if not metrics:
+        try:
+            metrics.update(map=MapMetric(nusc, index), lane=LaneMetric(nusc, index))
+        except FileNotFoundError as e:
+            print(f'Road lines are not scored: {e}', flush=True)
+            metrics.update(map=None, lane=None)
+    rows, lines = {}, {}
+    if metrics['map'] is None:
+        return rows
+    if 'map_lines' in next(iter(found.values())):
+        rows['Road lines'] = {'model': name, **metrics['map'](found), 'ms': speed}
+    for token, r in found.items():
+        if 'map_lines' in r:                               # sure ones, without crossings
+            keep = (r['map_scores'] > limit) & (r['map_labels'] > 0)
+            lines[token] = list(r['map_lines'][keep])
+        else:
+            lines[token] = np.split(r['lane_points'], np.cumsum(r['lane_sizes'])[:-1])
+    rows['Lines on the road ahead'] = {'model': name, **metrics['lane'](lines), 'ms': speed}
+    return rows
 
 
 def evaluate_nuscenes(cfg, scenes=0, jobs=1):
@@ -88,7 +115,9 @@ def evaluate_nuscenes(cfg, scenes=0, jobs=1):
     tokens = [r['token'] for r in index if r['scene'] in set(names)]
     print(f'{len(tokens)} frames from {len(names)} scenes', flush=True)
 
-    tables, metric = {'3D detection': [], 'Planning, open loop': [], 'Occupancy': []}, None
+    tables, metric = {'3D detection': [], 'Planning, open loop': [], 'Occupancy': [],
+                      'Road lines': [], 'Lines on the road ahead': []}, None
+    used, road_metrics = [r for r in index if r['scene'] in set(names)], {}
     for name in cfg['models']:
         speed = float(np.median(np.concatenate([s[2][name] for s in shards])))
         found = {t: b for s in shards for t, b in s[0].get(name, {}).items()}
@@ -99,6 +128,10 @@ def evaluate_nuscenes(cfg, scenes=0, jobs=1):
         if paths:
             tables['Planning, open loop'].append(
                 {'model': name, **PlanningMetric(nusc, index)(paths), 'ms': speed})
+        roads = {t: o for s in shards for t, o in s[4].get(name, {}).items()}
+        if roads:
+            for table, row in _road_tables(nusc, used, name, roads, speed, road_metrics).items():
+                tables[table].append(row)
         grids = [s[1][name] for s in shards if name in s[1]]
         if grids:
             occ = OccupancyMetric()

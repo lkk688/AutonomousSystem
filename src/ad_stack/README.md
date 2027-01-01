@@ -244,6 +244,7 @@ know.
 | `bevfusion_lidar` | LiDAR | 3D boxes with velocity |
 | `bevfusion_fusion` | LiDAR + 6 cameras | 3D boxes with velocity |
 | `bevfusion_crossattn` | LiDAR + 6 cameras, joined by cross-attention | 3D boxes with velocity |
+| `petr` | 6 cameras | 3D boxes with velocity |
 | `streampetr` | 6 cameras over time | 3D boxes with velocity |
 | `occupancy_camera` | 6 cameras | semantic occupancy grid |
 | `occupancy_fusion` | LiDAR + 6 cameras | semantic occupancy grid |
@@ -272,6 +273,7 @@ Results on the full nuScenes validation split (6019 frames), with the official m
 | `bevfusion_fusion` | **0.714** | **0.687** | 0.894 | 0.881 | 0.629 | 0.714 / 0.686 |
 | `bevfusion_crossattn` | 0.690 | 0.643 | 0.873 | 0.859 | 0.532 | - |
 | `streampetr` | 0.571 | 0.482 | 0.664 | 0.544 | 0.485 | 0.571 / 0.482 |
+| `petr` | 0.391 | 0.383 | 0.574 | 0.452 | 0.347 | 0.426 / 0.378 |
 
 | Model | mIoU | Geometric IoU | Car | Pedestrian | Road |
 |---|---|---|---|---|---|
@@ -283,6 +285,10 @@ Results on the full nuScenes validation split (6019 frames), with the official m
 
 Things to know:
 
+- **PETR** finds objects as well as published (mAP), but its NDS is lower, also in MMDetection3D's own
+  evaluation of the same weights. The difference is in the size and attribute errors of the score,
+  most likely in the attributes (moving or parked), which are derived from the velocity. A single
+  image says little about velocity.
 - **Subsets.** NDS on a few scenes can differ from the full split by several points. Compare models
   on the same scenes, and quote only full-split numbers.
 - **LiDAR history in MMDetection3D 1.4.** Its `LoadPointsFromMultiSweeps` applies the translation
@@ -363,6 +369,103 @@ earlier, and the scores return. Two scenes, 78 key frames:
 The planning metric follows SparseDrive. It is *open loop*: the recorded drive goes on whatever the
 model plans, and the command (left, right, straight) is read from the real path. A low error does
 not show that a model can drive.
+
+`streampetr` has the same weakness: on the same scenes its NDS is 0.456 at 2 Hz, 0.257 when every frame
+of a 10 Hz stream enters the memory, and 0.457 with `memory_interval: 0.5`.
+
+### Lane lines and road maps
+
+Two ways to find the lines on the road:
+
+- `lane_detector`: lines in the image of **one forward camera**. Small and fast.
+- `maptrv2`, a `surround_model`: dividers, crossings and road edges **around the car**, from six
+  cameras, directly in metres. SparseDrive and DiffusionDrive draw such maps too.
+
+| `lane_detector` | Method |
+|---|---|
+| `classical` | bright stripes, Hough transform, curve fit; no training |
+| `yolopv2` | one network marks lane pixels, drivable area and vehicles; pixels are joined to lines |
+| `ultrafast` | UFLDv2: picks the position of each lane in a few image rows and columns |
+| `clrnet` | CLRNet and CLRerNet: corrects 192 candidate lines three times |
+
+The networks are written in plain PyTorch in `nn/lane_nets.py` and `nn/maptr.py` and load the authors'
+checkpoints; no MMCV and no compiled operators. Download the weights into one folder:
+
+| File | From |
+|---|---|
+| `yolopv2.pt` | [CAIC-AD/YOLOPv2](https://github.com/CAIC-AD/YOLOPv2), releases |
+| `clrnet_culane_r18.pth`, `clrnet_culane_dla34.pth` | [Turoad/CLRNet](https://github.com/Turoad/CLRNet), releases; unzip and rename |
+| `clrernet_culane_dla34_ema.pth` | [hirotomusiker/CLRerNet](https://github.com/hirotomusiker/CLRerNet), release v0.1.0 |
+| `ufld2_culane_r18.pth`, `ufld2_culane_r34.pth` | [cfzd/Ultra-Fast-Lane-Detection-v2](https://github.com/cfzd/Ultra-Fast-Lane-Detection-v2), README; rename |
+| `maptrv2_nusc_r50_24ep.pth` | [hustvl/MapTR](https://github.com/hustvl/MapTR), README |
+
+```bash
+export MODEL_ROOT=~/lane_weights AD_LANE_WEIGHTS=~/lane_weights AD_TORCH_PYTHON=/python/with/torch
+ros2 launch ad_stack lanes.launch.py nuscenes:=0 detector:=clrernet             # replay
+ros2 launch ad_stack lanes.launch.py image:=/camera/image camera_info:=/camera/camera_info
+ros2 launch ad_stack surround.launch.py nuscenes:=0 model:=maptrv2              # /scene_markers
+
+CULANE_ROOT=~/CULane $AD_TORCH_PYTHON -m ad_stack.evaluate_lanes config/lanes_culane.yaml --frames 2000
+$AD_TORCH_PYTHON -m ad_stack.evaluate_surround config/surround_roads.yaml --scenes 10
+```
+
+`lane_node` publishes `/lanes_markers` (lines on the road), `/lanes_image`, and `/lane_path`, the middle of
+the lane for a path-following controller. It needs the transform from the camera to `base_link`
+and takes the road to be flat. Set `horizon` in `config/lanes_live.yaml` for your camera.
+
+CULane test set, all 34 680 images, official F1 score:
+
+| Detector | F1 | Published | Normal | Crowded | Night | No line | Curve | False lines at crossroads |
+|---|---|---|---|---|---|---|---|---|
+| `clrernet_dla34` | **81.1** | 81.6 | 94.1 | 80.1 | 76.3 | 56.5 | 79.0 | 1334 |
+| `clrnet_dla34` | 80.1 | 80.5 | 93.5 | 79.2 | 74.8 | 54.2 | 73.7 | 1124 |
+| `clrnet_r18` | 79.4 | 79.6 | 93.1 | 78.3 | 74.6 | 51.9 | 69.9 | 1106 |
+| `ultrafast_r34_average` | 76.1 | 76.0 | 92.6 | 74.9 | 71.0 | 49.1 | 70.5 | 1845 |
+| `ultrafast_r18_average` | 75.0 | 75.0 | 91.9 | 74.1 | 69.8 | 48.2 | 68.4 | 1960 |
+| `ultrafast_r18` | 74.9 | - | 92.0 | 73.8 | 69.6 | 47.9 | 68.5 | 1975 |
+| `classical` | 24.5 | - | 39.2 | 21.7 | 18.1 | 11.7 | 25.7 | 5322 |
+| `yolopv2` | 22 | - | 33 | 12 | 21 | 15 | 30 | 7700 |
+
+`yolopv2` marks only paint it can see, and all of it, while CULane wants up to four lines, also where
+cars hide them. So this score says little about it; it does better on nuScenes below.
+
+nuScenes validation, all 6019 frames, average precision of the road lines (mean line distance below 0.5, 1.0
+and 1.5 m):
+
+| Model | mAP | Crossing | Divider | Boundary | Published mAP |
+|---|---|---|---|---|---|
+| `maptrv2` | 0.614 | 0.602 | 0.613 | 0.626 | 0.614 |
+
+The same frames, only the road 6 to 30 m ahead: which share of the points on the lines is within 0.5 m of a
+line in the map, and the other way round? This compares both kinds of models:
+
+| Model | F1 | Precision | Recall | RTX 5080 | Jetson Thor |
+|---|---|---|---|---|---|
+| `maptrv2` | **0.756** | 0.796 | 0.721 | 25 ms | 83 ms |
+| `yolopv2` | 0.495 | 0.524 | 0.469 | 8 ms | 26 ms |
+| `clrernet_dla34` | 0.466 | 0.608 | 0.378 | 6 ms | 18 ms |
+| `ultrafast_r34` | 0.428 | 0.549 | 0.351 | 12 ms | 30 ms |
+| `classical` | 0.356 | 0.464 | 0.288 | 4 ms (CPU) | 14 ms (CPU) |
+
+The front-camera detectors were trained on Chinese roads (CULane) or American ones (`yolopv2`, BDD100K), and
+the flat-road assumption costs precision, so they are at a disadvantage here. Their recall is also
+limited by design: `ultrafast` and `clrnet` report at most four lines, and the map also contains
+lines without paint. MapTRv2 was trained on nuScenes.
+
+| Live, one or six cameras at 12 Hz | Output rate | Delay |
+|---|---|---|
+| RTX 5080, `lane_node`, any detector | 12 Hz | 35 to 45 ms |
+| Jetson Thor, `lane_node` with `clrernet` | 12 Hz | 23 ms |
+| RTX 5080, `maptrv2` | 20 Hz | 38 ms |
+| Jetson Thor, `maptrv2` | 10 Hz | 141 ms |
+
+Exercises:
+
+1. Drive with `/lane_path`: connect it to a lateral controller. On ten nuScenes scenes the path exists in only
+   half of the images (`clrernet`). What should the car do in the other half?
+2. Change `horizon` by 0.05. How does the F1 of `ultrafast` on nuScenes react? Why does `yolopv2`
+   not need this setting?
+3. A hill breaks the flat-road assumption. Compare the lines of `lane_node` and `maptrv2` there.
 
 ### NVIDIA CUDA-BEVFusion on a Jetson Thor
 
@@ -481,6 +584,10 @@ Replay of a nuScenes scene with a 20 Hz LiDAR:
 | RTX 5080 | `sparse4dv3` | 20 Hz | 43 / 45 ms |
 | RTX 5080 | `sparsedrive` | 13 Hz | 114 / 136 ms |
 | RTX 5080 | `fshnet` | 8 Hz | 170 / 192 ms |
+| RTX 5080 | `petr` | 14 Hz | 105 / 129 ms |
+| RTX 5080 | `streampetr` | 14 Hz | 97 / 127 ms |
+| RTX 5080 | `maptrv2` | 20 Hz | 38 / 39 ms |
+| Jetson Thor | `maptrv2` | 10 Hz | 141 / 158 ms |
 | Jetson Thor | `cuda_bevfusion` | 12 Hz | 146 / 175 ms |
 | Jetson Thor | `sparse4dv3`, `image_backend:=isaac` | 7 Hz | 184 / 206 ms |
 | Jetson Thor | `sparsedrive`, `image_backend:=isaac` | 3 Hz | 411 / 465 ms |

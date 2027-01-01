@@ -52,6 +52,27 @@ models:
       root: ${AD_REPOS}/diffusiondrive
       config: projects/configs/diffusiondrive_configs/diffusiondrive_small_stage2.py
       checkpoint: ${AD_WEIGHTS}/diffusiondrive_nusc_stage2.pth
+  # Lane dividers, crossings and road edges from the cameras, on /scene_markers
+  maptrv2:
+    lidar: false
+    name: maptrv2
+    python: ${AD_TORCH_PYTHON:-}
+    params: {checkpoint: "${AD_LANE_WEIGHTS}/maptrv2_nusc_r50_24ep.pth"}
+  # Cameras only, on MMDetection3D
+  petr:
+    lidar: false
+    name: petr
+    python: ${AD_MMDET3D_PYTHON}
+    params:
+      root: ${AD_MMDET3D_ROOT}
+      checkpoint: modelzoo_mmdetection3d/petr_vovnet_gridmask_p4_800x320.pth
+  streampetr:
+    lidar: false
+    name: streampetr
+    python: ${AD_MMDET3D_PYTHON}
+    params:
+      root: ${AD_MMDET3D_ROOT}
+      checkpoint: modelzoo_mmdetection3d/stream_petr_vov_flash_800_bs2_seq_24e.pth
   # LiDAR and cameras with TensorRT, see scripts/setup_cuda_bevfusion.sh
   cuda_bevfusion:
     name: cuda_bevfusion

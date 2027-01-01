@@ -181,6 +181,8 @@ class SurroundNode(Node):
             frame['command'] = self.command
         t1 = time.perf_counter()
         out = self.model.run(frame)
+        if 'boxes' not in out:                             # models that only draw the road
+            out.update(boxes=np.zeros((0, 9)), scores=np.zeros(0), labels=np.zeros(0, int))
         t2 = time.perf_counter()
         keep = out['scores'] >= self.min_score
         boxes = [Box(*map(float, b[[0, 1, 6, 3, 4, 5, 7, 8]]), z=float(b[2]), label=CLASSES[k],

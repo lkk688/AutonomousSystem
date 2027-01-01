@@ -45,6 +45,15 @@ models:
       config: work_dirs/mybevfusion7_newv3/mybevfusion7_crossattnaux_paintingv3.py
       checkpoint: work_dirs/mybevfusion7_newv3/epoch_3.pth
 
+  # Cameras only, one moment. NDS of the authors' weights in MMDetection3D: see the README.
+  petr:
+    enabled: false
+    name: petr
+    python: ${AD_MMDET3D_PYTHON}
+    params:
+      root: ${AD_MMDET3D_ROOT}
+      checkpoint: modelzoo_mmdetection3d/petr_vovnet_gridmask_p4_800x320.pth
+
   # Cameras only, with memory over time. Published NDS 0.571.
   streampetr:
     name: streampetr

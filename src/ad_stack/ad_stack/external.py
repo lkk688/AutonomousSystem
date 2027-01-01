@@ -5,7 +5,7 @@ a `python` entry therefore runs in a child process with that interpreter:
 
   model: {name: streampetr, python: ${AD_MMDET3D_PYTHON}, params: {...}}
 
-The same entry works for `detector3d` and `camera_detector` in the detection configs.
+The same entry works for `detector3d`, `camera_detector` and `lane_detector`.
 
 Frames and results are dicts of NumPy arrays, numbers and strings, sent through pipes as a short
 JSON header followed by the raw array data. Nothing is pickled. The other environment needs only NumPy, SciPy and PyYAML besides the model.
@@ -135,7 +135,7 @@ class RemoteModel:
 
 
 class RemoteDetector(RemoteModel):
-    """detect(points or image) -> list of Box or Detection2D, computed in the child process."""
+    """detect(points or image) -> list of Box, Detection2D or Lane, computed in the child process."""
 
     def detect(self, data):
         return _unpack(self.run({'data': data}))
@@ -145,6 +145,10 @@ def _pack(items):
     """A list of equal dataclass objects as one array per field."""
     if not items:
         return {}
+    if type(items[0]).__name__ == 'Lane':
+        return {'_type': 'Lane', 'points': np.concatenate([i.points for i in items]),
+                'size': np.array([len(i.points) for i in items]),
+                'score': np.array([i.score for i in items], float)}
     return {'_type': type(items[0]).__name__,
             **{f.name: np.array([getattr(b, f.name) for b in items]) for f in fields(items[0])}}
 
@@ -153,13 +157,18 @@ def _unpack(data):
     if not data:
         return []
     from .modules.camera import Detection2D
+    from .modules.lanes import Lane
+    if data['_type'] == 'Lane':                            # lines differ in length
+        points = np.split(data['points'], np.cumsum(data['size'])[:-1])
+        return [Lane(p, float(s)) for p, s in zip(points, data['score'])]
     kind = {'Box': Box, 'Detection2D': Detection2D}[data.pop('_type')]
     return [kind(**{k: v[i].item() if v.ndim == 1 else v[i] for k, v in data.items()})
             for i in range(len(next(iter(data.values()))))]
 
 
 def build_detector(category, spec, plugins=()):
-    """Create a detector3d or camera_detector here or, if the spec says so, in a child process."""
+    """Create a detector3d, camera_detector or lane_detector here or, if the spec names an
+    interpreter, in a child process."""
     spec = expand(spec if isinstance(spec, dict) else {'name': spec})
     if spec.get('python'):
         return RemoteDetector(spec, plugins, category)
