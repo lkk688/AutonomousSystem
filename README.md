@@ -1,5 +1,7 @@
 # myROS2
 
+[![CI](https://github.com/lkk688/myROS2/actions/workflows/ci.yaml/badge.svg)](https://github.com/lkk688/myROS2/actions/workflows/ci.yaml)
+
 > **New: [ad_stack](src/ad_stack/README.md)**, a modular autonomous-driving stack. Pick the localization, perception, planning and control algorithms in a YAML file and compare them in closed loop.
 
 ## Clone this Repo

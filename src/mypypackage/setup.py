@@ -20,7 +20,6 @@ setup(
     maintainer_email='kaikai.liu@sjsu.edu',
     description='TODO: Package description',
     license='TODO: License declaration',
-    tests_require=['pytest'],
     entry_points={
         'console_scripts': [
             'talker = mypypackage.publisher_function:main',

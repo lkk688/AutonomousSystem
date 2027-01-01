@@ -8,7 +8,8 @@ a `python` entry therefore runs in a child process with that interpreter:
 The same entry works for `detector3d`, `camera_detector` and `lane_detector`.
 
 Frames and results are dicts of NumPy arrays, numbers and strings, sent through pipes as a short
-JSON header followed by the raw array data. Nothing is pickled. The other environment needs only NumPy, SciPy and PyYAML besides the model.
+JSON header followed by the raw array data. Nothing is pickled. The other environment needs only NumPy,
+SciPy and PyYAML besides the model.
 """
 import fcntl
 import json

@@ -55,11 +55,11 @@ class ImagePublisher(Node):
         # as the video frame.
         ret, frame = self.cap.read()
 
-        if ret == True:
-        # Publish the image.
-        # The 'cv2_to_imgmsg' method converts an OpenCV
-        # image to a ROS 2 image message
-        self.publisher_.publish(self.br.cv2_to_imgmsg(frame))
+        if ret:
+            # Publish the image.
+            # The 'cv2_to_imgmsg' method converts an OpenCV
+            # image to a ROS 2 image message
+            self.publisher_.publish(self.br.cv2_to_imgmsg(frame))
 
         # Display the message on the console
         self.get_logger().info('Publishing video frame')

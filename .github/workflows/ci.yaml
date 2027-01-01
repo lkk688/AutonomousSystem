@@ -1,0 +1,30 @@
+# Builds and tests the packages that need no special hardware. The same runs on your computer: see scripts/ci.sh.
+name: CI
+on:
+  push:
+    branches: [main, jazzy-upgrade]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  ci:
+    name: ${{ matrix.task }} (${{ matrix.ros }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    container: ros:${{ matrix.ros }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {task: lint, ros: jazzy}
+          - {task: ros, ros: jazzy}
+          - {task: ros, ros: lyrical}
+          - {task: networks, ros: jazzy}
+    steps:
+      - uses: actions/checkout@v7          # without the submodules: they need drivers or Isaac ROS
+      - run: scripts/ci.sh ${{ matrix.task }}
+        shell: bash

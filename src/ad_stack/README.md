@@ -978,6 +978,42 @@ class MyController:
 Add `plugins: [my_algorithms]` to the YAML and use `lateral: my_controller`. The interface of
 each stage is described at the top of its file in `ad_stack/modules/`.
 
+## Tests and continuous integration
+
+After `colcon build` and `source install/setup.bash`, in `src/ad_stack`:
+
+```bash
+python3 -m pytest test                           # everything; what needs PyTorch is skipped without it
+python3 -m pytest test/test_town.py              # one topic
+python3 -m pytest test/test_launch.py            # the launch files, with a real process per node
+```
+
+`test_launch.py` drives three scenarios to the goal without a broken rule, and starts every launch file
+without input to see that all its nodes report. A new launch file needs an entry there.
+
+GitHub runs [ci.yaml](../../.github/workflows/ci.yaml) for pull requests and for pushes to `main` and
+`jazzy-upgrade`. The work is done by [ci.sh](../../scripts/ci.sh), so you can run the same before you push, from the
+root of the repository:
+
+```bash
+docker run --rm -v $PWD:/repo:ro ros:jazzy  bash /repo/scripts/ci.sh lint
+docker run --rm -v $PWD:/repo:ro ros:jazzy  bash /repo/scripts/ci.sh ros
+docker run --rm -v $PWD:/repo:ro ros:lyrical bash /repo/scripts/ci.sh ros
+docker run --rm -v $PWD:/repo:ro ros:jazzy  bash /repo/scripts/ci.sh networks
+```
+
+| Task | What it checks |
+|---|---|
+| `lint` | style of `ad_stack`; that the older Python packages can run at all |
+| `ros` | builds the packages without special hardware, runs the examples, all tests and the launch files |
+| `networks` | the tests that need PyTorch, on the CPU |
+
+Not covered: real sensors, GPUs, TensorRT, the accuracy of the networks (weights and datasets are too large or may not
+be passed on), RViz, and the packages for Basler cameras, Velodyne and Isaac ROS.
+
+Exercise: break something on purpose, such as the sign of the steering in a controller, and see which tests notice. Then find a
+mistake that none of them notices, and write the test.
+
 ## Limits of the simulator
 
 Kinematic vehicle, box-shaped objects, scripted agents that do not react, and no occlusion-aware

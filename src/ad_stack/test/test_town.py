@@ -7,7 +7,6 @@ import pytest
 
 from ad_stack.evaluate import load_config, run
 from ad_stack.geometry import Box, State
-from ad_stack.modules.decision import Scene
 from ad_stack.registry import build
 from ad_stack.road_map import Route, match_start
 

@@ -143,7 +143,7 @@ def test_node_waits_for_the_position_and_publishes():
     from ad_stack.ros.traffic_light_node import TrafficLightNode
     sim = Simulator(TOWN['scenarios']['red_light'])
     sim.ego.x = -40.0
-    rclpy.init(args=['--ros-args', '-p', f'config:={CONFIG}/town.yaml'], domain_id=118)
+    rclpy.init(args=['--ros-args', '-p', f'config:={CONFIG}/town.yaml'], domain_id=119)
     try:
         node, sent = TrafficLightNode(), []
         node.pub.publish = sent.append
