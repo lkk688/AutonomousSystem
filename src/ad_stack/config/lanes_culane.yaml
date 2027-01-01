@@ -1,0 +1,13 @@
+# Lane detectors for evaluate_lanes. Weights are relative to MODEL_ROOT.
+detectors:
+  classical: {name: classical}
+  yolopv2: {name: yolopv2, params: {weights: yolopv2.pt}}
+  ultrafast_r18: {name: ultrafast, params: {weights: ufld2_culane_r18.pth}}
+  # The published scores of UFLDv2 use this averaging; it costs little.
+  ultrafast_r18_average: {name: ultrafast, params: {weights: ufld2_culane_r18.pth, average: true}}
+  ultrafast_r34_average: {name: ultrafast, params: {weights: ufld2_culane_r34.pth, average: true}}
+  clrnet_r18: {name: clrnet, params: {weights: clrnet_culane_r18.pth, threshold: 0.4}}
+  clrnet_dla34: {name: clrnet, params: {weights: clrnet_culane_dla34.pth, threshold: 0.4}}
+  clrernet_dla34: {name: clrnet, params: {weights: clrernet_culane_dla34_ema.pth, threshold: 0.43}}
+# The authors of UFLDv2 score their points directly; the others are read at every 20th row.
+resample: {ultrafast_r18: false, ultrafast_r18_average: false, ultrafast_r34_average: false}

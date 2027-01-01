@@ -1,0 +1,29 @@
+# LiDAR rigs of the lab's Lincoln MKZ. pose and mount are [x, y, z, roll, pitch, yaw] in metres
+# and degrees. pose: LiDAR -> top LiDAR position (x forward, y left). mount: that point -> rear
+# axle at ground level (calibrated height above the axle plus the 0.333 m wheel radius).
+#
+# The poses are the factory calibration values of each vehicle. All rigs look alike, so check
+# which one you have: network 192.168.10.x is venus, 192.168.1.x is mercury. Recalibrate before
+# relying on them.
+mkz_venus:
+  mount: [1.080, -0.018, 1.783, 0, 0, 0]
+  lidars:
+    pandar40:  {model: PANDAR_40, port: 2208, pose: [0.0, 0.0, 0.0, -0.20, -0.05, -103.67]}
+    vlp16_202: {model: VLP_16, port: 2202, pose: [-0.003, -0.247, -0.109, -3.51, -0.23, -90.91]}
+    vlp16_203: {model: VLP_16, port: 2203, pose: [0.013, 0.234, -0.109, -4.19, 0.10, -91.35]}
+    vlp16_204: {model: VLP_16, port: 2204, pose: [-0.116, -0.572, -0.207, -4.12, 29.32, -93.40]}
+    vlp16_205: {model: VLP_16, port: 2205, pose: [-0.128, 0.634, -0.211, -2.54, -29.44, -89.36]}
+
+mkz_mercury_1:
+  mount: [1.158, 0.018, 1.833, 0, 0, 0]
+  lidars:
+    vlp16_201: {model: VLP_16, port: 2201, pose: [0.016, 0.542, -0.269, -1.85, -30.25, -90.32]}
+    vlp32_202: {model: VLP_32, port: 2202, pose: [0.038, 0.274, -0.185, -0.10, 0.05, -90.62]}
+    pandar40:  {model: PANDAR_40, port: 2203, pose: [0.0, 0.0, 0.0, 0.06, -0.13, 87.45]}
+    vlp16_204: {model: VLP_16, port: 2204, pose: [0.018, -0.355, -0.185, 0.04, 0.05, -90.09]}
+    vlp16_205: {model: VLP_16, port: 2205, pose: [0.039, -0.582, -0.269, -1.38, 30.27, -89.34]}
+
+single_vlp16:
+  mount: [1.2, 0.0, 1.9, 0, 0, 0]
+  lidars:
+    vlp16: {model: VLP_16, topic: /velodyne_points, pose: [0, 0, 0, 0, 0, 0]}

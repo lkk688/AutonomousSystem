@@ -1,0 +1,38 @@
+# Newer models that keep a list of objects instead of a bird's-eye-view grid. Cameras only.
+# They run with plain PyTorch: no MMCV, nothing to compile, also on Jetson (needs diffusers and
+# einops). Clone the three repositories and download the weights:
+#   github.com/HorizonRobotics/Sparse4D      sparse4dv3_r50.pth              (release v3.0)
+#   github.com/swc-17/SparseDrive            sparsedrive_stage2.pth          (release v1.0)
+#   github.com/hustvl/DiffusionDrive, branch nusc   diffusiondrive_nusc_stage2.pth  (Hugging Face)
+# Variables: NUSCENES_ROOT, AD_TORCH_PYTHON (interpreter with PyTorch), AD_REPOS (folder with the
+# checkouts sparse4d, sparsedrive, diffusiondrive) and AD_WEIGHTS (folder with the weights).
+split: val
+jpeg: true
+models:
+  # Detection and tracking. Published NDS 0.5637, mAP 0.4646.
+  sparse4dv3:
+    name: sparse4d
+    python: ${AD_TORCH_PYTHON}
+    params:
+      root: ${AD_REPOS}/sparse4d
+      config: projects/configs/sparse4dv3_temporal_r50_1x8_bs6_256x704.py
+      checkpoint: ${AD_WEIGHTS}/sparse4dv3_r50.pth
+
+  # End to end: detection, road lines, motion prediction, planning. Published NDS 0.5257,
+  # L2 0.61 m, collisions 0.097 %.
+  sparsedrive:
+    name: sparse4d
+    python: ${AD_TORCH_PYTHON}
+    params:
+      root: ${AD_REPOS}/sparsedrive
+      config: projects/configs/sparsedrive_small_stage2.py
+      checkpoint: ${AD_WEIGHTS}/sparsedrive_stage2.pth
+
+  # The same with a diffusion model as planner. Published L2 0.57 m, collisions 0.08 %.
+  diffusiondrive:
+    name: sparse4d
+    python: ${AD_TORCH_PYTHON}
+    params:
+      root: ${AD_REPOS}/diffusiondrive
+      config: projects/configs/diffusiondrive_configs/diffusiondrive_small_stage2.py
+      checkpoint: ${AD_WEIGHTS}/diffusiondrive_nusc_stage2.pth

@@ -1,0 +1,8 @@
+# LiDAR odometry and SLAM on a KITTI drive that returns to its start (about 700 m, 1106 sweeps).
+#   ros2 run ad_stack fetch_kitti 2011_09_30_drive_0027 --out ~/kitti
+#   KITTI_ROOT=~/kitti ros2 run ad_stack evaluate_slam slam_kitti.yaml --jobs 4
+task: slam
+dataset: {name: kitti_raw, params: {drive: 2011_09_30_drive_0027}}
+sweep:
+  registration: [icp_point, icp_plane, ndt]
+  loop_closure: [none, scan_context]

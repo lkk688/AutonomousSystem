@@ -1,0 +1,10 @@
+# detection_node on a Jetson Orin Nano: ROS 2 from conda, networks in the Python of JetPack.
+# AD_TORCH_PYTHON is that interpreter; build the engine first, see "Jetson Orin Nano" in the README.
+detection:
+  detector3d:
+    name: centerpoint
+    python: ${AD_TORCH_PYTHON}
+    params: {weights: centerpoint_beams.engine}
+  camera_detector: none
+  fusion: none
+tracker: {name: kalman, params: {gate: 2.5}}

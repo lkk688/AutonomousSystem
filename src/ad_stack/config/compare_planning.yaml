@@ -1,0 +1,25 @@
+# Path planner x speed planner with perfect perception.
+stack:
+  localization: ground_truth
+  perception: oracle
+sweep:
+  path_planner: [lane_follow, lattice]
+  speed_planner: [cruise, idm, st_dp]
+scenarios:
+  parked_car:
+    road: [[200, 0.0]]
+    target_speed: 10.0
+    agents:
+      - {s: 80, d: -0.3}
+  lead_brakes:
+    road: [[250, 0.0]]
+    target_speed: 12.0
+    duration: 20.0
+    agents:
+      - {s: 40, speed: 8.0, brake_at: 6.0, decel: 4.0}
+      - {s: 30, d: 3.5, speed: 8.0, brake_at: 6.0, decel: 4.0}
+  pedestrian:
+    road: [[150, 0.0]]
+    target_speed: 10.0
+    agents:
+      - {s: 60, d: -7.0, lateral_speed: 1.4, start: 1.0, length: 0.6, width: 0.6, height: 1.7}

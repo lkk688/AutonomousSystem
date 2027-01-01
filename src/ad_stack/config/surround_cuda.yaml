@@ -1,0 +1,15 @@
+# BEVFusion from NVIDIA's Lidar_AI_Solution (C++, CUDA, TensorRT). Compile it first with
+# scripts/setup_cuda_bevfusion.sh. NVIDIA reports for the full validation set:
+# swint about 0.714 NDS, resnet50 0.710, resnet50int8 0.708.
+# Variables: NUSCENES_ROOT, AD_CUDA_BEVFUSION (their CUDA-BEVFusion folder).
+split: val
+models:
+  resnet50int8:
+    name: cuda_bevfusion
+    params: {root: "${AD_CUDA_BEVFUSION}", variant: resnet50int8}
+  resnet50:
+    name: cuda_bevfusion
+    params: {root: "${AD_CUDA_BEVFUSION}", variant: resnet50}
+  swint:
+    name: cuda_bevfusion
+    params: {root: "${AD_CUDA_BEVFUSION}", variant: swint}

@@ -1,0 +1,12 @@
+# End-to-end driving: cameras and ego motion in, trajectory and an explanation out.
+#   AD_ALPAMAYO_PYTHON, AD_ALPAMAYO_ROOT   environment and checkout of NVlabs/alpamayo1.5
+# About 22 GB of GPU memory. Weights: non-commercial research only.
+task: driving
+clip_list: ${AD_ALPAMAYO_ROOT}/notebooks/clip_ids.parquet
+start: 760
+clips: 40
+models:
+  alpamayo:
+    name: alpamayo
+    python: ${AD_ALPAMAYO_PYTHON}
+    params: {root: "${AD_ALPAMAYO_ROOT}"}

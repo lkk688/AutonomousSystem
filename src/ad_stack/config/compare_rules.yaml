@@ -1,0 +1,5 @@
+# What happens without the traffic rules, or without the map in the prediction? Scenarios: town.yaml
+include: town.yaml
+sweep:
+  decision: [none, rules]
+  prediction: [constant_velocity, lane_map]

@@ -1,0 +1,87 @@
+# Live surround perception (surround_node). Choose with `use` or the launch argument model:=...
+# AD_MMDET3D_PYTHON and AD_MMDET3D_ROOT are printed by scripts/setup_mmdet3d.sh.
+use: bevfusion_fusion
+models:
+  bevfusion_lidar:
+    cameras: false
+    name: mmdet3d
+    python: ${AD_MMDET3D_PYTHON}
+    params:
+      root: ${AD_MMDET3D_ROOT}
+      config: projects/BEVFusion/configs/bevfusion_lidar_voxel0075_second_secfpn_8xb4-cyclic-20e_nus-3d.py
+      checkpoint: modelzoo_mmdetection3d/bevfusion_lidar_voxel0075_second_secfpn_8xb4-cyclic-20e_nus-3d-2628f933.pth
+  bevfusion_fusion:
+    name: mmdet3d
+    python: ${AD_MMDET3D_PYTHON}
+    params:
+      root: ${AD_MMDET3D_ROOT}
+      config: projects/BEVFusion/configs/bevfusion_lidar-cam_voxel0075_second_secfpn_8xb4-cyclic-20e_nus-3d.py
+      checkpoint: modelzoo_mmdetection3d/bevfusion_lidar-cam_voxel0075_second_secfpn_8xb4-cyclic-20e_nus-3d-5239b1af.pth
+      half: true
+      gpu_images: true
+  # LiDAR only, the most accurate one without cameras
+  fshnet:
+    cameras: false
+    name: fshnet
+    python: ${AD_MMDET3D_PYTHON}
+    params: {root: "${AD_FSHNET_ROOT}", checkpoint: "${AD_WEIGHTS}/fshnet_nusc.pth"}
+  # Cameras only. Set AD_TORCH_PYTHON to an interpreter with PyTorch to run them in a child
+  # process. Without it they run inside the node, which image_backend:=isaac needs; the Python of
+  # ROS then needs PyTorch (docker/Dockerfile.thor has it).
+  sparse4dv3:
+    lidar: false                                 # clouds only trigger the model
+    name: sparse4d
+    python: ${AD_TORCH_PYTHON:-}
+    params:
+      root: ${AD_REPOS}/sparse4d
+      config: projects/configs/sparse4dv3_temporal_r50_1x8_bs6_256x704.py
+      checkpoint: ${AD_WEIGHTS}/sparse4dv3_r50.pth
+  sparsedrive:
+    lidar: false                                 # clouds only trigger the model
+    name: sparse4d
+    python: ${AD_TORCH_PYTHON:-}
+    params:
+      root: ${AD_REPOS}/sparsedrive
+      config: projects/configs/sparsedrive_small_stage2.py
+      checkpoint: ${AD_WEIGHTS}/sparsedrive_stage2.pth
+  diffusiondrive:
+    lidar: false                                 # clouds only trigger the model
+    name: sparse4d
+    python: ${AD_TORCH_PYTHON:-}
+    params:
+      root: ${AD_REPOS}/diffusiondrive
+      config: projects/configs/diffusiondrive_configs/diffusiondrive_small_stage2.py
+      checkpoint: ${AD_WEIGHTS}/diffusiondrive_nusc_stage2.pth
+  # Lane dividers, crossings and road edges from the cameras, on /scene_markers
+  maptrv2:
+    lidar: false
+    name: maptrv2
+    python: ${AD_TORCH_PYTHON:-}
+    params: {checkpoint: "${AD_LANE_WEIGHTS}/maptrv2_nusc_r50_24ep.pth"}
+  # Cameras only, on MMDetection3D
+  petr:
+    lidar: false
+    name: petr
+    python: ${AD_MMDET3D_PYTHON}
+    params:
+      root: ${AD_MMDET3D_ROOT}
+      checkpoint: modelzoo_mmdetection3d/petr_vovnet_gridmask_p4_800x320.pth
+  streampetr:
+    lidar: false
+    name: streampetr
+    python: ${AD_MMDET3D_PYTHON}
+    params:
+      root: ${AD_MMDET3D_ROOT}
+      checkpoint: modelzoo_mmdetection3d/stream_petr_vov_flash_800_bs2_seq_24e.pth
+  # The same with TensorRT, without PyTorch and MMDetection3D. Folder made with nn/export.py
+  streampetr_engine:
+    lidar: false
+    name: streampetr_engine
+    python: ${AD_TORCH_PYTHON:-}
+    params: {folder: "${AD_STREAMPETR_ENGINE}"}
+  # LiDAR and cameras with TensorRT, see scripts/setup_cuda_bevfusion.sh
+  cuda_bevfusion:
+    name: cuda_bevfusion
+    python: ${AD_TORCH_PYTHON:-}
+    params: {root: "${AD_CUDA_BEVFUSION}", variant: resnet50int8}
+tracker: {name: kalman, params: {gate: 2.5}}

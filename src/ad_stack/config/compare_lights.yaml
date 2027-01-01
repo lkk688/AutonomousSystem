@@ -1,0 +1,7 @@
+# The town, with lights from the simulator or read from its camera
+include: town.yaml
+sweep:
+  lights:
+    - simulator
+    - {name: camera, params: {detector: map}}        # trusts the position; loses the lights if the heading is off
+    - {name: camera, params: {detector: lamps}}

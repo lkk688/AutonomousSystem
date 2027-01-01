@@ -1,0 +1,27 @@
+# Lane and road lines on nuScenes: models of the whole surroundings against lane detectors that see
+# only the front camera. Needs the nuScenes map expansion pack in $NUSCENES_ROOT/maps/expansion.
+# AD_LANE_WEIGHTS: folder with the weights of config/lanes_culane.yaml and of MapTRv2.
+split: val
+models:
+  maptrv2:
+    name: maptrv2
+    params: {checkpoint: "${AD_LANE_WEIGHTS}/maptrv2_nusc_r50_24ep.pth"}
+  # `horizon` makes the images look like those of CULane; nuScenes has it at 54 % of the height.
+  classical:
+    name: front_lanes
+    params: {detector: {name: classical, params: {horizon: 0.54}}}
+  yolopv2:
+    name: front_lanes
+    params: {detector: {name: yolopv2, params: {weights: "${AD_LANE_WEIGHTS}/yolopv2.pt"}}}
+  ultrafast_r34:
+    name: front_lanes
+    params:
+      detector:
+        name: ultrafast
+        params: {weights: "${AD_LANE_WEIGHTS}/ufld2_culane_r34.pth", horizon: 0.54}
+  clrernet_dla34:
+    name: front_lanes
+    params:
+      detector:
+        name: clrnet
+        params: {weights: "${AD_LANE_WEIGHTS}/clrernet_culane_dla34_ema.pth", horizon: 0.54}

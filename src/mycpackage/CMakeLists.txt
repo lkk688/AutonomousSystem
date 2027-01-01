@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.8)
+cmake_minimum_required(VERSION 3.10)
 project(mycpackage)
 
 if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
@@ -15,11 +15,11 @@ find_package(std_msgs REQUIRED)#new add
 find_package(my_interfaces REQUIRED) #new add for custom msg    
 
 add_executable(mycnode src/mycnode.cpp)#map node name to source code
-ament_target_dependencies(mycnode rclcpp std_msgs my_interfaces)#new add
+target_link_libraries(mycnode PUBLIC rclcpp::rclcpp ${std_msgs_TARGETS} ${my_interfaces_TARGETS})#new add
 
 #add for subscriber node
 add_executable(listener src/mysubscribenode.cpp)
-ament_target_dependencies(listener rclcpp std_msgs my_interfaces)
+target_link_libraries(listener PUBLIC rclcpp::rclcpp ${std_msgs_TARGETS} ${my_interfaces_TARGETS})
 
 target_include_directories(mycnode PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>

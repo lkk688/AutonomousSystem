@@ -1,0 +1,8 @@
+# Localization in a prior map: map one lap, then drive it again 0.8 m to the left, starting
+# from a wrong pose.
+task: localization
+map_dataset: {name: sim_city, params: {rig: mkz_venus, azimuths: 450, laps: 1.0, seed: 1}}
+dataset: {name: sim_city, params: {rig: mkz_venus, azimuths: 450, laps: 1.0, lane_offset: 0.8}}
+initial_error: [1.0, -0.5, 0.0, 0, 0, 3.0]       # x y z [m], roll pitch yaw [deg]
+sweep:
+  registration: [icp_point, icp_plane, ndt]

@@ -1,0 +1,15 @@
+# Which steering controller tracks a curvy road best? Only control varies.
+stack:
+  localization: ground_truth
+  perception: oracle
+  path_planner: lane_follow
+  speed_planner: cruise
+sweep:
+  lateral: [pid, pure_pursuit, stanley, lqr, mpc]
+scenarios:
+  curvy_10mps:
+    road: [[40, 0.0], [50, 0.03], [50, -0.03], [40, 0.0]]
+    target_speed: 10.0
+  tight_6mps:
+    road: [[30, 0.0], [20, 0.09], [20, -0.09], [30, 0.0]]
+    target_speed: 6.0

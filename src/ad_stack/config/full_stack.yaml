@@ -1,0 +1,36 @@
+# One complete stack on every scenario. Copy this file and swap names to try other algorithms.
+# List all names with: ros2 run ad_stack evaluate --list
+stack:
+  localization: ekf              # ground_truth | dead_reckoning | ekf
+  perception: lidar              # lidar | oracle (ground-truth objects)
+  ground_removal: ransac         # height_threshold | ransac
+  clustering: {name: grid, params: {cell: 0.5}}
+  tracker: {name: kalman, params: {association: hungarian}}
+  path_planner: lattice          # lane_follow | lattice
+  speed_planner: st_dp           # cruise | idm | st_dp
+  lateral: lqr                   # pid | pure_pursuit | stanley | lqr | mpc
+  longitudinal: pid              # feedforward | pid
+
+# road: list of [length m, curvature 1/m]. Agents live in road coordinates:
+# s along the road, d to the left. The ego vehicle starts at s = 5.
+scenarios:
+  curvy_road:
+    road: [[40, 0.0], [50, 0.03], [50, -0.03], [40, 0.0]]
+    target_speed: 10.0
+  parked_car:
+    road: [[200, 0.0]]
+    target_speed: 10.0
+    agents:
+      - {s: 80, d: -0.3}
+  lead_brakes:
+    road: [[250, 0.0]]
+    target_speed: 12.0
+    duration: 20.0
+    agents:
+      - {s: 40, speed: 8.0, brake_at: 6.0, decel: 4.0}
+      - {s: 30, d: 3.5, speed: 8.0, brake_at: 6.0, decel: 4.0}
+  pedestrian:
+    road: [[150, 0.0]]
+    target_speed: 10.0
+    agents:
+      - {s: 60, d: -7.0, lateral_speed: 1.4, start: 1.0, length: 0.6, width: 0.6, height: 1.7}

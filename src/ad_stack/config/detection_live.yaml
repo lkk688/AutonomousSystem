@@ -1,0 +1,7 @@
+# Used by detection_node on live sensors or a rosbag.
+detection:
+  # Or cluster, or centerpoint. For 16 or 32 beams use a CenterPoint trained with --beams.
+  detector3d: {name: pointpillars, params: {weights: pointpillar_7728.pth}}
+  camera_detector: none        # none | rfdetr
+  fusion: none                 # none | camera_label | score
+tracker: {name: kalman, params: {gate: 2.5}}

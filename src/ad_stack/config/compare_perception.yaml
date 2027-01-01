@@ -1,0 +1,22 @@
+# Ground removal x clustering, on flat ground and on a slope that breaks the height threshold.
+stack:
+  localization: ekf
+  path_planner: lattice
+  speed_planner: st_dp
+sweep:
+  ground_removal: [height_threshold, ransac]
+  clustering: [euclidean, grid]
+scenarios:
+  flat:
+    road: [[200, 0.0]]
+    target_speed: 10.0
+    agents:
+      - {s: 80, d: -0.3}
+      - {s: 50, d: 3.5, speed: 4.0}
+  slope:
+    road: [[200, 0.0]]
+    target_speed: 10.0
+    ground_slope: 0.05
+    agents:
+      - {s: 80, d: -0.3}
+      - {s: 50, d: 3.5, speed: 4.0}

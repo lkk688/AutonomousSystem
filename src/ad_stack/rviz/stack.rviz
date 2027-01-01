@@ -1,0 +1,211 @@
+Panels:
+- Class: rviz_common/Displays
+  Name: Displays
+  Help Height: 0
+  Tree Height: 420
+  Property Tree Widget:
+    Expanded: null
+    Splitter Ratio: 0.5
+Visualization Manager:
+  Class: ''
+  Displays:
+  - Class: rviz_default_plugins/Grid
+    Name: Grid
+    Enabled: true
+    Value: true
+    Cell Size: 10
+    Plane Cell Count: 20
+    Color: 70; 70; 75
+    Alpha: 0.5
+    Reference Frame: base_link
+    Offset:
+      X: 0
+      Y: 0
+      Z: 0
+  - Class: rviz_default_plugins/PointCloud2
+    Name: LiDAR
+    Enabled: true
+    Value: true
+    Topic:
+      Value: /points
+      Depth: 5
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Durability Policy: Volatile
+    Style: Points
+    Size (Pixels): 2
+    Alpha: 0.7
+    Decay Time: 0
+    Color Transformer: FlatColor
+    Color: 150; 155; 165
+  - Class: rviz_default_plugins/MarkerArray
+    Name: Road
+    Enabled: true
+    Value: true
+    Topic:
+      Value: /road_markers
+      Depth: 5
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Durability Policy: Transient Local
+    Namespaces: {}
+  - Class: rviz_default_plugins/MarkerArray
+    Name: True objects
+    Enabled: true
+    Value: true
+    Topic:
+      Value: /truth_markers
+      Depth: 5
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Durability Policy: Volatile
+    Namespaces: {}
+  - Class: rviz_default_plugins/MarkerArray
+    Name: Tracked objects
+    Enabled: true
+    Value: true
+    Topic:
+      Value: /tracks_markers
+      Depth: 5
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Durability Policy: Volatile
+    Namespaces:
+      objects: true
+      text: true
+      velocity: true
+  - Class: rviz_default_plugins/MarkerArray
+    Name: True position of the car
+    Enabled: true
+    Value: true
+    Topic:
+      Value: /ego_marker
+      Depth: 5
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Durability Policy: Volatile
+    Namespaces: {}
+  - Class: rviz_default_plugins/Axes
+    Name: Car (localization)
+    Enabled: true
+    Value: true
+    Reference Frame: base_link
+    Length: 1.5
+    Radius: 0.12
+  - Class: rviz_default_plugins/MarkerArray
+    Name: Planner
+    Enabled: true
+    Value: true
+    Topic:
+      Value: /planner_markers
+      Depth: 5
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Durability Policy: Volatile
+    Namespaces:
+      candidates: true
+      cost: true
+      prediction: true
+  - Class: rviz_default_plugins/Path
+    Name: Planned path
+    Enabled: true
+    Value: true
+    Topic:
+      Value: /planned_path
+      Depth: 5
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Durability Policy: Volatile
+    Color: 25; 230; 255
+    Line Style: Billboards
+    Line Width: 0.2
+    Alpha: 1
+    Offset:
+      X: 0
+      Y: 0
+      Z: 0.05
+  - Class: rviz_default_plugins/Image
+    Name: Speed plan (ST graph)
+    Enabled: true
+    Value: true
+    Topic:
+      Value: /st_graph
+      Depth: 2
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Durability Policy: Volatile
+    Normalize Range: false
+  - Class: rviz_default_plugins/Image
+    Name: Lights in the camera
+    Enabled: false
+    Value: false
+    Topic:
+      Value: /lights_image
+      Depth: 2
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Durability Policy: Volatile
+    Normalize Range: false
+  - Class: rviz_default_plugins/TF
+    Name: Frames
+    Enabled: false
+    Value: false
+    Show Names: true
+    Marker Scale: 3
+  Enabled: true
+  Name: root
+  Global Options:
+    Background Color: 26; 27; 30
+    Fixed Frame: map
+    Frame Rate: 30
+  Tools:
+  - Class: rviz_default_plugins/Interact
+    Hide Inactive Objects: true
+  - Class: rviz_default_plugins/MoveCamera
+  - Class: rviz_default_plugins/Measure
+    Line color: 128; 128; 0
+  - Class: rviz_default_plugins/FocusCamera
+  - Class: rviz_default_plugins/SetGoal
+    Topic:
+      Value: /goal_pose
+      Depth: 5
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Durability Policy: Volatile
+  Transformation:
+    Current:
+      Class: rviz_default_plugins/TF
+  Value: true
+  Views:
+    Current:
+      Class: rviz_default_plugins/ThirdPersonFollower
+      Name: Current View
+      Target Frame: base_link
+      Distance: 34
+      Pitch: 0.6
+      Yaw: 3.1416
+      Focal Point:
+        X: 5
+        Y: 0
+        Z: 0
+      Near Clip Distance: 0.01
+    Saved:
+    - Class: rviz_default_plugins/TopDownOrtho
+      Name: Top down
+      Target Frame: base_link
+      Scale: 14
+      Angle: 0
+      X: 15
+      Y: 0
+Window Geometry:
+  Width: 1600
+  Height: 900
+  X: 60
+  Y: 40
+  Displays:
+    collapsed: false
+  Views:
+    collapsed: true
+  Hide Left Dock: false
+  Hide Right Dock: true
+  QMainWindow State: 000000ff00000000fd0000000100000000000001d600000373fc0200000002fb000000100044006900730070006c0061007900730100000011000001c10000001700fffffffb0000002a0053007000650065006400200070006c0061006e0020002800530054002000670072006100700068002901000001d8000001ac0000001700ffffff000004640000037300000004000000040000000800000008fc0000000100000002000000010000000a0054006f006f006c00730100000000ffffffff0000000000000000

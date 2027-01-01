@@ -1,0 +1,20 @@
+# Lane lines in one forward camera (lane_node). Choose with `use` or the launch argument detector:=...
+# `horizon`: image row of the horizon divided by the image height. Here for the nuScenes front
+# camera; read it off one image of your own camera. AD_TORCH_PYTHON, if set, names the interpreter
+# with PyTorch; without it the network runs inside the node.
+use: clrernet
+detectors:
+  classical: {name: classical, params: {horizon: 0.54}}
+  yolopv2: {name: yolopv2, python: "${AD_TORCH_PYTHON:-}", params: {weights: yolopv2.pt}}
+  ultrafast:
+    name: ultrafast
+    python: ${AD_TORCH_PYTHON:-}
+    params: {weights: ufld2_culane_r18.pth, horizon: 0.54}
+  clrernet:
+    name: clrnet
+    python: ${AD_TORCH_PYTHON:-}
+    params: {weights: clrernet_culane_dla34_ema.pth, horizon: 0.54}
+  clrernet_engine:                                 # TensorRT, made with nn/export.py
+    name: clrnet
+    python: ${AD_TORCH_PYTHON:-}
+    params: {weights: clrernet.engine, horizon: 0.54}

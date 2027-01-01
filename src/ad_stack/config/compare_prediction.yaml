@@ -1,0 +1,23 @@
+# Does it matter to know that cars follow the road? Curves, with perfect perception.
+stack:
+  localization: ground_truth
+  perception: oracle
+  path_planner: lane_follow
+sweep:
+  prediction: [constant_velocity, lane_follow]
+scenarios:
+  oncoming_in_curve:                 # left lane; driving straight on, it would cross ours
+    road: [[40, 0.0], [90, 0.03], [40, 0.0]]
+    target_speed: 10.0
+    agents:
+      - {s: 125, d: 3.5, speed: -8.0}
+  lead_in_curve:                     # slower car ahead in our lane
+    road: [[40, 0.0], [90, 0.03], [40, 0.0]]
+    target_speed: 11.0
+    agents:
+      - {s: 45, speed: 6.0}
+  crossing_pedestrian:               # does not follow the road: both should be equal
+    road: [[150, 0.0]]
+    target_speed: 10.0
+    agents:
+      - {s: 60, d: -7.0, lateral_speed: 1.4, start: 1.0, length: 0.6, width: 0.6, height: 1.7}

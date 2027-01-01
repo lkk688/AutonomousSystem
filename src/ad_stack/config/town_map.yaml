@@ -1,0 +1,86 @@
+# A small town. A lane is [x, y, heading] of its start and of its end, in metres and degrees; it runs
+# straight or in a smooth curve, and ends at its stop line. Traffic drives on the right.
+#
+#         a north                 b north
+#            |                       |
+#  west ==== A ======= mid ======== B ==== east      A: traffic lights   B: all-way stop
+#            |                       |
+#  low_west -T------ low_mid --------+               T: the road from A gives way
+#
+# Which lanes connect, lie side by side or cross is worked out from the poses (see road_map.py).
+speed_limit: 10.0      # m/s
+lanes:
+  west_e_right: [-150, -5.25, 0, -12, -5.25, 0]
+  west_e_left: [-150, -1.75, 0, -12, -1.75, 0]
+  west_w_left: [-12, 1.75, 180, -150, 1.75, 180]
+  west_w_right: [-12, 5.25, 180, -150, 5.25, 180]
+  mid_e_right: [12, -5.25, 0, 168, -5.25, 0]
+  mid_e_left: [12, -1.75, 0, 168, -1.75, 0]
+  mid_w_left: [168, 1.75, 180, 12, 1.75, 180]
+  mid_w_right: [168, 5.25, 180, 12, 5.25, 180]
+  east_e_right: [192, -5.25, 0, 320, -5.25, 0]
+  east_e_left: [192, -1.75, 0, 320, -1.75, 0]
+  east_w_left: [320, 1.75, 180, 192, 1.75, 180]
+  east_w_right: [320, 5.25, 180, 192, 5.25, 180]
+  a_north_out: [1.75, 14, 90, 1.75, 110, 90]
+  a_north_in: [-1.75, 110, -90, -1.75, 14, -90]
+  b_north_out: [181.75, 14, 90, 181.75, 110, 90]
+  b_north_in: [178.25, 110, -90, 178.25, 14, -90]
+  a_south_out: [-1.75, -14, -90, -1.75, -108, -90]
+  a_south_in: [1.75, -108, 90, 1.75, -14, 90]
+  b_south_out: [178.25, -14, -90, 178.25, -108, -90]
+  b_south_in: [181.75, -108, 90, 181.75, -14, 90]
+  low_west_e: [-120, -121.75, 0, -12, -121.75, 0]
+  low_west_w: [-12, -118.25, 180, -120, -118.25, 180]
+  low_mid_e: [12, -121.75, 0, 168, -121.75, 0]
+  low_mid_w: [168, -118.25, 180, 12, -118.25, 180]
+  bend_out: [178.25, -108, -90, 168, -118.25, 180]
+  bend_in: [168, -121.75, 0, 181.75, -108, 90]
+crosswalks:
+  mid_crossing: {from: [90, -8.5], to: [90, 8.5], width: 4}
+junctions:
+  A:
+    lights:            # seconds within the cycle; yellow follows green
+      a_main: {lanes: [west_e_right, west_e_left, mid_w_left, mid_w_right], cycle: 30, green: [0, 12], yellow: 3}
+      a_side: {lanes: [a_north_in, a_south_in], cycle: 30, green: [16, 26], yellow: 3}
+    lanes:
+      a_e_straight_right: [-12, -5.25, 0, 12, -5.25, 0]
+      a_e_straight_left: [-12, -1.75, 0, 12, -1.75, 0]
+      a_e_right: [-12, -5.25, 0, -1.75, -14, -90]
+      a_e_left: [-12, -1.75, 0, 1.75, 14, 90]
+      a_w_straight_right: [12, 5.25, 180, -12, 5.25, 180]
+      a_w_straight_left: [12, 1.75, 180, -12, 1.75, 180]
+      a_w_right: [12, 5.25, 180, 1.75, 14, 90]
+      a_w_left: [12, 1.75, 180, -1.75, -14, -90]
+      a_n_straight: [1.75, -14, 90, 1.75, 14, 90]
+      a_n_right: [1.75, -14, 90, 12, -5.25, 0]
+      a_n_left: [1.75, -14, 90, -12, 1.75, 180]
+      a_s_straight: [-1.75, 14, -90, -1.75, -14, -90]
+      a_s_right: [-1.75, 14, -90, -12, 5.25, 180]
+      a_s_left: [-1.75, 14, -90, 12, -1.75, 0]
+  B:
+    stop: [mid_e_right, mid_e_left, east_w_left, east_w_right, b_north_in, b_south_in]
+    lanes:
+      b_e_straight_right: [168, -5.25, 0, 192, -5.25, 0]
+      b_e_straight_left: [168, -1.75, 0, 192, -1.75, 0]
+      b_e_right: [168, -5.25, 0, 178.25, -14, -90]
+      b_e_left: [168, -1.75, 0, 181.75, 14, 90]
+      b_w_straight_right: [192, 5.25, 180, 168, 5.25, 180]
+      b_w_straight_left: [192, 1.75, 180, 168, 1.75, 180]
+      b_w_right: [192, 5.25, 180, 181.75, 14, 90]
+      b_w_left: [192, 1.75, 180, 178.25, -14, -90]
+      b_n_straight: [181.75, -14, 90, 181.75, 14, 90]
+      b_n_right: [181.75, -14, 90, 192, -5.25, 0]
+      b_n_left: [181.75, -14, 90, 168, 1.75, 180]
+      b_s_straight: [178.25, 14, -90, 178.25, -14, -90]
+      b_s_right: [178.25, 14, -90, 168, 5.25, 180]
+      b_s_left: [178.25, 14, -90, 192, -1.75, 0]
+  T:
+    minor: [a_south_out]
+    lanes:
+      t_e_straight: [-12, -121.75, 0, 12, -121.75, 0]
+      t_e_left: [-12, -121.75, 0, 1.75, -108, 90]
+      t_w_straight: [12, -118.25, 180, -12, -118.25, 180]
+      t_w_right: [12, -118.25, 180, 1.75, -108, 90]
+      t_s_left: [-1.75, -108, -90, 12, -121.75, 0]
+      t_s_right: [-1.75, -108, -90, -12, -118.25, 180]

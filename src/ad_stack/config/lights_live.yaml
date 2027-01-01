@@ -1,0 +1,10 @@
+# For traffic_light_node and lights.launch.py
+stack:
+  lights:
+    name: camera
+    params:
+      # Add `python: /path/to/python` to run the detector in another environment. Without a map, `tile: 480`
+      # finds more of the lights far away.
+      detector: {name: rfdetr, params: {size: small, threshold: 0.3, lights: true}}
+      # detector: {name: autoware_lights, params: {model: '${LIGHT_MODELS}/tlr_car_ped_yolox_s_batch_1.onnx'}}
+      classifier: {name: cnn, params: {model: '${LIGHT_MODELS}/light_classifier_bdd.onnx'}}
