@@ -13,6 +13,7 @@ import numpy as np
 from .geometry import Path, rot, wrap
 
 STEP = 0.5
+ROOM = 45.0          # m, a lane change and some waiting for a gap
 TOUCH = 3.0              # centre lines closer than this are in conflict, m
 
 
@@ -214,11 +215,22 @@ class RoadMap:
                 continue
             done.add(here)
             steps = [(self.lanes[here].path.length, n) for n in self.next[here]]
-            steps += [(change_cost, n) for n in self.beside[here].values()]
+            steps += [(change_cost + (200.0 if self.beside_for(way, n) < ROOM else 0.0), n)
+                      for n in self.beside[here].values()]
             for extra, n in steps:
                 if n not in done:
                     heapq.heappush(queue, (cost + extra, way + [n]))
         raise ValueError(f'No way from lane "{start}" to lane "{goal}"')
+
+    def beside_for(self, way, target):
+        """Metres over which `way` has the target lane beside it. A lane change needs room, and to wait for a gap."""
+        metres, targets = 0.0, {target}
+        for name in way[::-1]:
+            if not targets & set(self.beside[name].values()):
+                break
+            metres += self.lanes[name].path.length
+            targets = {n for t in targets for n in self.before[t]}
+        return metres
 
 
 class Route:
@@ -288,6 +300,16 @@ class Route:
             return None
         beside = self.map.beside[self.span(s)[0]].values()
         return next((n for n in self.legs[1] if n in beside), None)
+
+    def window(self):
+        """(from, to) along the path where the next leg lies beside this one. Maps cut lanes into pieces, so this may
+        span several lanes."""
+        end = begin = self.spans[-1][2]
+        for name, a, _ in self.spans[::-1]:
+            if not set(self.map.beside[name].values()) & set(self.legs[1]):
+                break
+            begin = a
+        return begin, end
 
     def change(self, s, length):
         """Move over to the next leg between s and s + length."""

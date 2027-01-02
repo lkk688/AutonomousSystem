@@ -368,6 +368,95 @@ python3 -m ad_stack.draw_sim <run>/ad_stack/<scene> drive.mp4      # six cameras
 - There is no map and there are no traffic lights in what the driver sees, so the traffic rules are off. It drives on
   at the speed of the start, between 8 and 15 m/s.
 
+## Our sensors in CARLA
+
+CARLA 1.0 renders images and LiDAR, so the networks can work there, and the rig can be the one on the lab's MKZ: five
+LiDARs, six cameras, radar, IMU and GNSS (`config/carla_rigs.yaml`). A second rig copies the car of nuScenes, which
+recorded the training data of most surround models. Both can hang on the same car in the same drive, so a difference
+between them comes from the sensors and not from the traffic.
+
+```bash
+bash scripts/setup_carla.sh ~/carla --maps             # no root; Ubuntu 22.04 or 24.04; 20 GB to download
+source ~/carla/activate.sh && carla_server &           # low quality: 7 GB of GPU memory with one rig
+
+# record drives with both rigs, then compare 18 combinations of sensors and models on them
+python3 -m ad_stack.carla_record ~/data/carla/a --rig mkz+nuscenes --town Town10HD_Opt --weather ClearNoon --frames 200
+AD_CARLA_DATA=~/data/carla python3 -m ad_stack.evaluate_carla config/carla_detection.yaml --only cluster pointpillars
+
+# let the stack drive, with the true objects or with a network as its eyes
+python3 -m ad_stack.carla_drive config/carla_drive.yaml --only oracle pointpillars --routes 3
+```
+
+What makes the recordings closer to a real car:
+
+- **LiDAR:** the world moves in small steps while a LiDAR turns, so points of a moving car are distorted as on the real
+  sensor. The beams have the angles of the real models.
+- **Reflectivity** (`reflectivity.py`): CARLA gives no usable intensity, and a network that gets a constant misses most
+  cars. We draw it from what nuScenes and KITTI measured on cars, people and roads. This raised the share of cars that
+  the KITTI networks find from 30 % to 78 %.
+- **Roads** (`carla_map.py`): the OpenDRIVE map becomes a `RoadMap`, so routing and traffic rules work unchanged.
+
+**3D detection**, 24 drives in 6 towns and 4 kinds of weather. None of the networks saw CARLA in training. Average
+precision in %, as in nuScenes:
+
+| Model (trained on) | Sensors | Vehicle | Pedestrian | Cyclist | Mean |
+|---|---|---|---|---|---|
+| BEVFusion, LiDAR and cameras (nuScenes) | MKZ: Pandar40, 6 cameras | 62 | 91 | 73 | **75** |
+| | nuScenes rig | 61 | 86 | 63 | 70 |
+| BEVFusion, LiDAR only (nuScenes) | MKZ: Pandar40 | 53 | 90 | 66 | 69 |
+| | MKZ: all five LiDARs | 56 | 90 | 60 | 69 |
+| | nuScenes rig | 54 | 85 | 51 | 63 |
+| FSHNet (nuScenes) | MKZ: Pandar40 | 47 | 91 | 57 | 65 |
+| | MKZ: all five LiDARs | 31 | 92 | 30 | 51 |
+| | nuScenes rig | 52 | 85 | 51 | 63 |
+| PointPillars (KITTI) | MKZ: Pandar40 | 32 | 57 | 26 | 38 |
+| CenterPoint, dropped beams (KITTI) | MKZ: Pandar40 | 25 | 49 | 5 | 27 |
+| | MKZ: one VLP-16 | 24 | 26 | 2 | 18 |
+| Sparse4D (nuScenes) | MKZ: 6 cameras | 30 | 30 | 21 | 27 |
+| | nuScenes rig | 30 | 29 | 18 | 26 |
+| SparseDrive (nuScenes) | MKZ: 6 cameras | 28 | 23 | 18 | 23 |
+| | nuScenes rig | 27 | 24 | 18 | 23 |
+| StreamPETR (nuScenes) | MKZ: 6 cameras | 27 | 33 | 24 | 28 |
+| | nuScenes rig | 12 | 20 | 13 | 15 |
+| Clustering | MKZ: Pandar40 | 4 | 21 | 0 | 8 |
+
+- Networks trained on nuScenes lose nothing with our sensors. Five LiDARs are not better than the one on top for them:
+  they never saw such dense clouds.
+- Rain costs most: BEVFusion falls from 83 % at noon to 63 %.
+- Networks with cameras only are far below their results on nuScenes. We have not checked how much of this is due to
+  rendered images.
+
+**Driving.** The same planner and controller with different eyes, 12 routes in Town10HD with other traffic and people, each
+driven once. The *guard* (`guard` in `config/carla_drive.yaml`) is a safety net without learning: it stops for LiDAR
+points that stand in the planned path, also when the network reports nothing there.
+
+| Perception | Goal reached | Hit something ahead | Contact at the side | Hit from behind | Out of time |
+|---|---|---|---|---|---|
+| True objects, `st_dp` planner | 12 | 0 | 0 | 0 | 0 |
+| True objects, `idm` planner | 12 | 0 | 0 | 0 | 0 |
+| BEVFusion, LiDAR and cameras | 8 | 3 | 1 | 0 | 0 |
+| **with guard** | **12** | 0 | 0 | 0 | 0 |
+| BEVFusion, LiDAR only | 6 | 4 | 2 | 0 | 0 |
+| Sparse4D, cameras only | 10 | 1 | 1 | 0 | 0 |
+| with guard | 11 | 0 | 0 | 1 | 0 |
+| PointPillars | 7 | 4 | 1 | 0 | 0 |
+| **with guard** | **12** | 0 | 0 | 0 | 0 |
+| CenterPoint, dropped beams | 5 | 4 | 2 | 1 | 0 |
+| with guard | 9 | 0 | 0 | 1 | 2 |
+| Clustering | 8 | 1 | 0 | 0 | 3 |
+
+- Most collisions are with large trucks that stand or crawl ahead and that the network does not see. The guard prevents
+  all of them here.
+- A better detector is not always a better driver: Sparse4D has 27 % in the table above and BEVFusion with LiDAR 69 %, but
+  Sparse4D arrives more often. One missed truck ends a drive, however good the average is.
+- False boxes cost time: CenterPoint keeps seeing a car beside ours and waits forever, and clustering brakes so often
+  that it is still on its way after 180 s.
+- No red light was run, but the state of the lights comes from the simulator. With 12 drives, a difference of one or two
+  means nothing.
+
+**Limits:** vehicles have coarse hulls for the LiDAR, reflectivity is drawn and not simulated, and the images look paler
+than real ones. Use the numbers to compare models with each other, not to predict results on the road.
+
 ## LiDAR odometry, SLAM and map localization
 
 `evaluate_slam` compares LiDAR localization methods the same way, on simulated or real data.

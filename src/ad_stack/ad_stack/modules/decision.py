@@ -326,29 +326,32 @@ class LaneChange:
     """
 
     def __init__(self, overtake=True, seconds=3.5, shortest=20.0, gap=1.5, behind=5.0, slow=0.5,
-                 confirm=0.5):
+                 confirm=0.5, patience=3.0):
         self.overtake, self.seconds, self.gap, self.behind = overtake, seconds, gap, behind
         self.shortest = shortest                             # a sharp change makes the car swing
         self.slow = slow                                     # worth passing: this share of the limit
         self.confirm, self.since = confirm, {}               # seconds a gap has to last; lane -> time
+        self.patience, self.blocked = patience, None         # seconds before going around; since when
 
     def apply(self, scene, decision):
         route, s, v = scene.route, scene.s, scene.ego.v
+        if not route.final:                                  # also inside junctions: the path ends there
+            line = min(route.window()[1], scene.path.length)
+            early = line - self.shortest - 3                 # leaves room to change after a stop
+            decision.stop(early if early > scene.front else max(line - 1, scene.front), 'lane change')
         if route.changed and s < route.changed[1]:
             decision.notes.append('changing lanes')
             return
         name, begin, end = route.span(s)
         if scene.map.lanes[name].junction or 0 < begin and s < begin + 5:
             return
-        if route.final and self.overtake:
-            self._pass(scene, decision, name, end)
         if route.final:
+            if self.overtake:                                # the goal may come before the end of the lane
+                self._pass(scene, decision, name, min(end, scene.path.length))
             return
         length = self._length(v)
-        line = route.spans[-1][2]                            # the lane of this leg ends here
-        decision.stop(line - self.shortest - 3, 'lane change')   # leaves room to change after a stop
         target = route.target(s)
-        if target and s + length + FRONT < end and self._free(scene, target, length):
+        if target and s + length + FRONT < line and self._free(scene, target, length):
             route.change(s, length)
             decision.stops = [d for d in decision.stops if d[1] != 'lane change']
             decision.notes.append('changing lanes')
@@ -366,17 +369,21 @@ class LaneChange:
             if so - o.length / 2 > scene.front and abs(do) < 1.5 and max(o.length, o.width) > 1.6:
                 ahead.append((so, np.hypot(o.vx, o.vy), max(o.length, o.width)))
         if not ahead:
+            self.blocked = None
             return
         so, speed, length = min(ahead)
         # Cars that stand before a stop line are a queue, not an obstacle.
         if so - scene.front > 40 or speed > self.slow * lane.speed_limit or end - so < 40:
+            self.blocked = None
             return
+        self.blocked = scene.t if self.blocked is None else self.blocked
         for other in scene.map.beside[name].values():
             try:
                 lanes = scene.map.find_route(other, scene.route.lanes[-1])
             except ValueError:
                 continue
-            if self._free(scene, other, self._length(scene.ego.v)):
+            free = self._free(scene, other, self._length(scene.ego.v))
+            if free and scene.t - self.blocked >= self.patience:      # it may only have paused
                 scene.route.detour(other, lanes)
                 return
             # Wait far enough behind it to get out again.
@@ -394,9 +401,15 @@ class LaneChange:
         lane, v = scene.map.lanes[target], scene.ego.v
         me = lane.path.project(scene.ego.x, scene.ego.y)[0]
         lead_in = scene.map.upstream(target, 60.0)
+        offset = {n: -d for n, d in lead_in.items()}         # from s on that lane to s on the target lane
+        after = lane.path.length
+        leg = scene.route.legs[1] if len(scene.route.legs) > 1 else []
+        for n in leg[leg.index(target) + 1:] if target in leg else ():     # the target lane goes on there
+            offset[n] = after
+            after += scene.map.lanes[n].path.length
         for o, on in scene.on_lanes():
-            for name in on.keys() & lead_in.keys():
-                so = on[name] - (lead_in[name] if name != target else 0)
+            for name in on.keys() & offset.keys():
+                so = on[name] + offset[name]
                 vo, half = np.hypot(o.vx, o.vy), o.length / 2
                 front, rear = so - half - me - FRONT, me - REAR - so - half
                 if front > 0:

@@ -1,0 +1,28 @@
+# AD_CARLA_DATA=... python -m ad_stack.evaluate_carla carla_detection.yaml
+# Detectors trained on real roads, on simulated ones: with the sensors of our car (rig: mkz) and with those of the car
+# that recorded their training data (rig: nuscenes), which both hang on the same car in the same drives.
+data: ${AD_CARLA_DATA}/*
+models: surround_live.yaml
+entries:
+  # LiDAR, trained on KITTI
+  cluster:                    {rig: mkz, lidars: [pandar40], detector3d: cluster}
+  pointpillars:               {rig: mkz, lidars: [pandar40], detector3d: pointpillars}
+  centerpoint_beams:          {rig: mkz, lidars: [pandar40], detector3d: &beams {name: centerpoint, params: {weights: centerpoint_kitti_beams.pth}}}
+  centerpoint_beams_vlp16:    {rig: mkz, lidars: [vlp16_204], detector3d: *beams}
+  # LiDAR, trained on nuScenes
+  bevfusion_lidar_mkz:        {rig: mkz, model: bevfusion_lidar}
+  bevfusion_lidar_mkz_top:    {rig: mkz, lidars: [pandar40], model: bevfusion_lidar}
+  bevfusion_lidar_nuscenes:   {rig: nuscenes, model: bevfusion_lidar}
+  fshnet_mkz:                 {rig: mkz, model: fshnet}
+  fshnet_mkz_top:             {rig: mkz, lidars: [pandar40], model: fshnet}
+  fshnet_nuscenes:            {rig: nuscenes, model: fshnet}
+  # LiDAR and cameras
+  bevfusion_mkz_top:          {rig: mkz, lidars: [pandar40], model: bevfusion_fusion}
+  bevfusion_nuscenes:         {rig: nuscenes, model: bevfusion_fusion}
+  # Cameras
+  sparse4d_mkz:               {rig: mkz, model: sparse4dv3}
+  sparse4d_nuscenes:          {rig: nuscenes, model: sparse4dv3}
+  sparsedrive_mkz:            {rig: mkz, model: sparsedrive}
+  sparsedrive_nuscenes:       {rig: nuscenes, model: sparsedrive}
+  streampetr_mkz:             {rig: mkz, model: streampetr}
+  streampetr_nuscenes:        {rig: nuscenes, model: streampetr}

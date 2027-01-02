@@ -1,0 +1,28 @@
+# Sensors on the car in CARLA (carla_world.py). Positions from the middle of the rear axle on the ground, x forward,
+# y left, z up, in m; angles roll, pitch, yaw in degrees, yaw to the left.
+#   lidars: a rig of rigs.yaml, or [{name, model, pose}]
+#   cameras: {name: {pose, size, fov or focal, centre}}; they look along x
+mkz:                                     # as on the lab's Lincoln MKZ: five LiDARs and a camera every 60 degrees
+  lidars: mkz_mercury_1
+  cameras: &ring
+    CAM_FRONT:       {pose: [1.5, 0.0, 1.67, 0, 0, 0], size: [1670, 900], focal: 1380, centre: [800, 300]}
+    CAM_FRONT_RIGHT: {pose: [1.4, -0.35, 1.67, 0, 0, -60], size: [1670, 900], focal: 1380, centre: [800, 300]}
+    CAM_FRONT_LEFT:  {pose: [1.3, 0.2, 1.67, 0, 0, 60], size: [1670, 900], focal: 1380, centre: [800, 300]}
+    CAM_BACK:        {pose: [0.8, 0.0, 1.67, 0, 0, 180], size: [1670, 900], focal: 1380, centre: [800, 300]}
+    CAM_BACK_LEFT:   {pose: [1.0, 0.16, 1.67, 0, 0, 120], size: [1670, 900], focal: 1380, centre: [800, 300]}
+    CAM_BACK_RIGHT:  {pose: [1.0, -0.36, 1.67, 0, 0, -120], size: [1670, 900], focal: 1380, centre: [800, 300]}
+  radars: {radar_front: {pose: [3.9, 0.0, 0.5, 0, 0, 0], fov: [60, 10], range: 100}}
+  imu: [1.2, 0.0, 1.3]
+  gnss: [0.7, 0.3, 1.6]
+
+nuscenes:                                # the car that recorded nuScenes: what most surround models were trained on
+  lidars: [{name: top, model: HDL_32, pose: [0.94, 0.0, 1.84, 0, 0, -90]}]
+  cameras:
+    CAM_FRONT:       {pose: [1.70, 0.02, 1.51, 0, 0, 0], size: [1600, 900], fov: 64.6}
+    CAM_FRONT_RIGHT: {pose: [1.55, -0.49, 1.50, 0, 0, -56.4], size: [1600, 900], fov: 64.6}
+    CAM_FRONT_LEFT:  {pose: [1.52, 0.49, 1.51, 0, 0, 55.2], size: [1600, 900], fov: 64.6}
+    CAM_BACK:        {pose: [0.03, 0.0, 1.57, 0, 0, 180], size: [1600, 900], fov: 89.4}
+    CAM_BACK_LEFT:   {pose: [1.04, 0.48, 1.56, 0, 0, 108.6], size: [1600, 900], fov: 64.6}
+    CAM_BACK_RIGHT:  {pose: [1.01, -0.48, 1.56, 0, 0, -110.3], size: [1600, 900], fov: 64.6}
+  imu: [0.0, 0.0, 0.5]
+  gnss: [0.0, 0.0, 1.6]

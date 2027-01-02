@@ -1,0 +1,34 @@
+# python -m ad_stack.carla_drive carla_drive.yaml --only oracle [--routes 3]
+# The stack drives our car in CARLA. `eyes` is a detector as in carla_detection.yaml; without it the stack gets the
+# true objects from the simulator.
+rig: mkz
+town: Town10HD_Opt
+weather: ClearNoon
+length: 200            # of a route, m
+duration: 180.0
+speed_limit: 8.3       # m/s
+vehicles: 40
+walkers: 30
+models: surround_live.yaml
+stack:
+  localization: ekf_bias
+  prediction: lane_map
+  decision: rules
+  path_planner: {name: lattice, params: {offsets: [-0.4, 0.0, 0.4]}}
+  speed_planner: st_dp
+  lateral: lqr
+  longitudinal: pid
+entries:
+  oracle:
+  oracle_idm:         {stack: {speed_planner: idm}}
+  cluster:            {eyes: {lidars: [pandar40], detector3d: cluster, min_score: 0.0}}
+  pointpillars:       {eyes: {lidars: [pandar40], detector3d: pointpillars}}
+  centerpoint_beams:  {eyes: {lidars: [pandar40], detector3d: {name: centerpoint, params: {weights: centerpoint_kitti_beams.pth}}}}
+  bevfusion_lidar:    {eyes: {lidars: [pandar40], model: bevfusion_lidar}}
+  bevfusion:          {eyes: {lidars: [pandar40], model: bevfusion_fusion}}
+  sparse4d:           {eyes: {model: sparse4dv3}}
+  # The same with a guard: LiDAR points in the way count, even if the network does not know what they are
+  pointpillars_guard:     {eyes: {lidars: [pandar40], detector3d: pointpillars, guard: true}}
+  centerpoint_beams_guard: {eyes: {lidars: [pandar40], detector3d: {name: centerpoint, params: {weights: centerpoint_kitti_beams.pth}}, guard: true}}
+  bevfusion_guard:        {eyes: {lidars: [pandar40], model: bevfusion_fusion, guard: true}}
+  sparse4d_guard:         {eyes: {model: sparse4dv3, guard: true}}

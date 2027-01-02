@@ -14,8 +14,9 @@ ELEVATIONS = {
                     4.7, 7, 10.3, 15][:32],
     'PANDAR_40': np.r_[-16, -13, np.arange(-10, -6, 1.0), np.arange(-6, 2.01, 0.333),
                        np.arange(3, 8, 1.0)],
+    'HDL_32': np.linspace(-30.67, 10.67, 32),
 }
-MAX_RANGE = {'VLP_16': 80.0, 'VLP_32': 100.0, 'PANDAR_40': 100.0}
+MAX_RANGE = {'VLP_16': 80.0, 'VLP_32': 100.0, 'PANDAR_40': 100.0, 'HDL_32': 80.0}
 
 
 @dataclass

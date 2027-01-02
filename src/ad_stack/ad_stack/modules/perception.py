@@ -14,7 +14,7 @@ from scipy.spatial import cKDTree
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
-from ..geometry import Box, LIDAR_HEIGHT
+from ..geometry import Box, FRONT, LIDAR_HEIGHT
 from ..registry import build, register
 
 
@@ -253,4 +253,60 @@ class KalmanTracker:
                 if np.hypot(vx, vy) < self.min_speed:
                     vx = vy = 0.0
                 out.append(replace(b, x=x, y=y, vx=vx, vy=vy, id=t['id']))
+        return out
+
+
+class CorridorGuard:
+    """Something stands in the way, whatever it is. Networks only find what looks like their training data; the flat
+    back of a truck that fills the view may not. This looks for LiDAR points above the road where the car is going, and
+    adds a box for those that belong to no detection. Heights count from the road, which may rise ahead: the
+    lowest points of each metre give its height, as long as it climbs no faster than `slope`."""
+
+    def __init__(self, half_width=1.1, reach=30.0, low=0.35, high=2.5, min_points=8, step=0.5,
+                 slope=0.06):
+        self.slope = slope
+        self.half_width, self.reach, self.low, self.high = half_width, reach, low, high
+        self.min_points, self.step = min_points, step
+
+    def add(self, points, boxes, path=None):
+        """points [N, 3+] in the axes of the car, heights above the road. path [M, 2]: where the car is going, in the
+        same axes; straight ahead without it. Returns boxes, and one more if needed."""
+        x, y, z = points[:, 0], points[:, 1], points[:, 2]
+        ahead = (x > FRONT + 0.2) & (x < self.reach) & (z < self.high + self.slope * self.reach)
+        x, y, z = x[ahead], y[ahead], z[ahead]
+        if path is not None and len(path) > 1 and len(x):
+            off, _ = cKDTree(path).query(np.c_[x, y], distance_upper_bound=self.half_width)
+            on = np.isfinite(off)
+        else:
+            on = np.abs(y) < self.half_width
+        x, y, z = x[on], y[on], z[on]
+        z = z - self._road(x, z)
+        high = (z > self.low) & (z < self.high)
+        x, y = x[high], y[high]
+        for b in boxes:
+            c, s = np.cos(b.yaw), np.sin(b.yaw)
+            along, across = (x - b.x) * c + (y - b.y) * s, (y - b.y) * c - (x - b.x) * s
+            free = (np.abs(along) > b.length / 2 + 0.7) | (np.abs(across) > b.width / 2 + 0.5)
+            x, y = x[free], y[free]
+        if len(x) < self.min_points:
+            return boxes
+        cell = (x / self.step).astype(int)
+        count = np.bincount(cell)
+        full = np.flatnonzero(count + np.r_[count[1:], 0] >= self.min_points)
+        if not len(full):
+            return boxes
+        mine = (cell == full[0]) | (cell == full[0] + 1)
+        near, side = float(x[mine].min()), y[mine]
+        return list(boxes) + [Box(near + 1.0, float(side.min() + side.max()) / 2, 0.0, 2.0,
+                                  float(max(np.ptp(side), 0.5)), 1.6, z=0.8)]
+
+    def _road(self, x, z):
+        """Height of the road at each x. A wall has no low points, and a road does not climb like one."""
+        height, last, out = 0.0, FRONT, np.zeros(len(x))
+        metre = x.astype(int)
+        for m in np.unique(metre):
+            mine = metre == m
+            limit = self.slope * (m + 0.5 - last)
+            height += float(np.clip(np.percentile(z[mine], 10) - height, -limit, limit))
+            out[mine], last = height, m + 0.5
         return out

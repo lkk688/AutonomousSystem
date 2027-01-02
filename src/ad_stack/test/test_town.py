@@ -4,11 +4,12 @@ import time
 
 import numpy as np
 import pytest
+import yaml
 
 from ad_stack.evaluate import load_config, run
 from ad_stack.geometry import Box, State
 from ad_stack.registry import build
-from ad_stack.road_map import Route, match_start
+from ad_stack.road_map import RoadMap, Route, match_start
 
 CFG = load_config(os.path.join(os.path.dirname(__file__), '..', 'config', 'town.yaml'))
 TOWN = CFG['road_map']
@@ -190,3 +191,81 @@ def test_slowing_down_early_does_not_upset_the_order_at_a_stop():
     """A car that stands long before the line thinks that its turn has come too soon."""
     row = drive('all_way_stop', speed_planner='idm')
     assert row['result'] == 'goal' and row['violations'] == '-'
+
+
+def test_no_detour_where_the_route_ends():
+    """The goal may lie in the middle of a lane. What stands near it or behind it is no reason to change lanes."""
+    for where in (45.0, 60.0):                                    # before and behind the goal
+        route = Route(TOWN, ['mid_e_right'], 50.0)
+        rules = rules_for(route, 'lane_change', 'destination')
+        for t in np.arange(0, 2, 0.1):
+            d = decide(route, 20.0, 5.0, [car('mid_e_right', where, 0.0)], rules=rules, t=t)
+        assert route.final and d.reason == 'destination' and d.stops[0][0] < 50
+
+
+def test_a_missed_lane_change_still_ends_in_a_stop():
+    route = Route(TOWN, TOWN.find_route('mid_e_right', 'b_north_out'), 50.0)
+    line = route.spans[-1][2]
+    blocker = car('mid_e_left', line - 10, 0.0)
+    d = decide(route, line - 18.0, 4.0, [blocker], rules=rules_for(route, 'lane_change'))
+    assert not route.final and line - 18 + 3.9 < d.stops[0][0] < line
+
+
+def cut_town(at=150):
+    """The same town, but the lanes towards junction B come in two pieces, as in most map files."""
+    with open(os.path.join(os.path.dirname(__file__), '..', 'config', 'town_map.yaml')) as f:
+        data = yaml.safe_load(f)
+    for side, y in (('right', -5.25), ('left', -1.75)):
+        data['lanes'][f'mid_e_{side}'] = [12, y, 0, at, y, 0]
+        data['lanes'][f'last_e_{side}'] = [at, y, 0, 168, y, 0]
+    stop = data['junctions']['B']['stop']
+    stop[:] = [n.replace('mid_e', 'last_e') for n in stop]
+    return RoadMap(data)
+
+
+def test_a_lane_change_may_cross_the_joint_between_two_lanes():
+    """Standing where there is just enough room, with the joint in between. The car used to wait there forever."""
+    town = cut_town()
+    route = Route(town, ['mid_e_right', 'last_e_right', 'last_e_left', 'b_e_left', 'b_north_out'], 50.0)
+    begin, line = route.window()
+    assert begin < 1 and abs(line - 156) < 1 and len(route.legs[0]) == 2
+    rules = rules_for(route, 'lane_change')
+    waiting = line - 23 - 1 - 3.96
+    x, y, yaw, _ = town.lanes['last_e_left'].path.at(0.6)           # beyond the joint, so in the way
+    for t in np.arange(0, 2, 0.1):
+        decide(route, waiting, 0.0, [Box(x, y, yaw, 4.6, 1.9)], rules=rules, t=t)
+    assert not route.final
+    for t in np.arange(2, 4, 0.1):
+        decide(route, waiting, 0.0, rules=rules, t=t)
+    assert route.final
+
+
+def test_the_route_changes_lanes_where_there_is_room():
+    """Both ways are equally long, but the lanes after the junction are too short to change there."""
+    lanes = {'l1': [0, 3.5, 0, 100, 3.5, 0], 'r1': [0, 0, 0, 100, 0, 0], 'r4': [141, 0, 0, 200, 0, 0],
+             'l3': [130, 3.5, 0, 141, 3.5, 0], 'r3': [130, 0, 0, 141, 0, 0]}
+    crossing = {'l2': [100, 3.5, 0, 130, 3.5, 0], 'r2': [100, 0, 0, 130, 0, 0]}
+    road = RoadMap({'lanes': lanes, 'junctions': {'J': {'lanes': crossing}}})
+    assert road.find_route('l1', 'r4') == ['l1', 'r1', 'r2', 'r3', 'r4']
+    assert road.find_route('l2', 'r4') == ['l2', 'l3', 'r3', 'r4']            # no other choice
+
+
+def test_the_stop_for_a_lane_change_is_known_inside_the_junction():
+    route = Route(TOWN, ['west_e_right', 'a_e_straight_right', 'mid_e_right', 'mid_e_left'], 100.0)
+    _, begin, end = route.spans[1]
+    d = decide(route, (begin + end) / 2, 8.0, rules=rules_for(route, 'lane_change'))
+    assert [r for _, r in d.stops] == ['lane change'] and end < d.stops[0][0] < route.path.length
+
+
+def test_no_detour_around_a_car_that_only_paused():
+    route = Route(TOWN, ['mid_e_right'], 150.0)
+    rules = rules_for(route, 'lane_change')
+    for t in np.arange(0, 2.5, 0.1):
+        decide(route, 20.0, 0.0, [car('mid_e_right', 40, 0.0)], rules=rules, t=t)
+    decide(route, 20.0, 0.0, [car('mid_e_right', 42, 8.0)], rules=rules, t=2.6)
+    for t in np.arange(2.7, 5.0, 0.1):
+        decide(route, 20.0, 0.0, [car('mid_e_right', 45, 0.0)], rules=rules, t=t)
+    assert route.final
+    for t in np.arange(5.0, 6.5, 0.1):
+        decide(route, 20.0, 0.0, [car('mid_e_right', 45, 0.0)], rules=rules, t=t)
+    assert not route.final
